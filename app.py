@@ -21022,7 +21022,11 @@ def fx_zone_plan(g, name, args):
                     cells[tuple(chosen)] = damage
         elif name in ("attack", "kamikaze_attack") and len(args) > 1:
             ids = list(args[0]) if isinstance(args[0], (list, tuple)) else [args[0]]
-            sim = copy.deepcopy(g)
+            # Seules les pièces peuvent changer : pas de copie du journal ni de
+            # l'historique (l'IA essaie des centaines d'attaques par tour).
+            sim = dict(g)
+            sim["entities"] = ai_copy(g["entities"])
+            sim["players"] = ai_copy(g["players"])
             checked, target, routes = prepare_attack(sim, ids, args[1])
             target_pos = tuple(target["pos"])
             if name == "kamikaze_attack" or any(a["name"] == KAMIKAZE for a in checked):
