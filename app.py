@@ -16304,6 +16304,13 @@ def render_home():
             format_func=AI_LEVELS.get, key="ai_home_level",
         )
         st.caption(AI_LEVEL_TEXT[level])
+        mcts = False
+        if level in ("expert", "sanguinaire"):
+            mcts = st.checkbox(
+                "🧠 Réflexion MCTS : avant chaque tour, l'IA simule plusieurs stratégies et garde la meilleure "
+                "(plus forte, environ 12 s de réflexion en plus par tour)",
+                key="ai_home_mcts",
+            )
         first_col, mode_col = st.columns(2)
         with first_col:
             human_first = st.radio(
@@ -16324,7 +16331,7 @@ def render_home():
         if st.button("⚔️ Lancer la partie contre l'IA", type="primary", disabled=same, key="ai_home_start"):
             # L'IA joue en haut du plateau (siège 0), toi en bas (siège 1).
             bundle = new_bundle(1 if human_first else 0, 0, int(minutes), mode, (theirs, mine))
-            bundle["ai"] = {"seat": 0, "level": level}
+            bundle["ai"] = {"seat": 0, "level": level, "mcts": bool(mcts)}
             reset_session(bundle)
             st.rerun()
     _lw_ai_previous_render_home()
@@ -21972,6 +21979,249 @@ def ai_unit_score(g, me, name, P, want_mana, boosted):
         if plan is None or ai_plan_unit_weight(g, me, plan, name) < 2.0:
             score *= 0.25
     return score
+
+
+# ============================================================
+# IA : RÉFLEXION MCTS (recherche arborescente Monte-Carlo)
+# Option des niveaux Expert et Destructeur sanguinaire. Au début de
+# chacune de ses productions, l'IA choisit la stratégie du tour parmi un
+# portefeuille (équilibrée, assaut, prudence, économie). Pour chacune, elle
+# simule le tour entier (sa production, celle de l'adversaire, toutes les
+# manœuvres, jusqu'à la récolte suivante), l'adversaire jouant une
+# stratégie tirée au hasard : on ne sait pas comment il va jouer. À chaque
+# tirage, les 4 stratégies affrontent le même adversaire simulé
+# (comparaison appariée), puis l'IA joue pour de vrai la mieux notée, si
+# elle bat nettement la stratégie équilibrée.
+# Les simulations repartent de l'état public : la production secrète déjà
+# validée par l'adversaire n'est jamais regardée.
+# ============================================================
+
+import random as _mcts_random
+
+MCTS_LEVELS = {"expert", "sanguinaire"}
+MCTS_BUDGET = 12.0        # secondes de réflexion par tour
+MCTS_MAX_ROLLOUTS = 40
+MCTS_MARGIN = 500.0        # gain minimal pour quitter la stratégie équilibrée
+# Simulations rapides : pas d'anticipation des ripostes ni d'attaques groupées.
+MCTS_FAST = {"set": {"replies": 0, "top": 0, "threat_turns": 0, "groups": False}}
+MCTS_OPPONENT_LEVEL = "expert"
+
+MCTS_PROFILES = {
+    "equilibre": {"label": "Équilibrée"},
+    "assaut": {
+        "label": "Assaut",
+        "mul": {"advance": 1.35, "danger": 0.6, "defend": 0.7, "base_bonus": 1.5, "own_value": 0.8},
+        "add": {"attack_drive": 250.0},
+    },
+    "prudence": {
+        "label": "Prudence",
+        "mul": {"advance": 0.6, "danger": 2.0, "defend": 1.7, "own_value": 1.2},
+    },
+    "economie": {
+        "label": "Économie",
+        "set": {"eco_colonies": True, "age_from": {2: 2, 3: 5}},
+        "mul": {"advance": 0.8, "danger": 1.3},
+    },
+}
+# Ce que l'adversaire peut jouer dans les simulations (poids).
+MCTS_OPPONENT_MIX = (("equilibre", 0.4), ("assaut", 0.3), ("prudence", 0.15), ("economie", 0.15))
+
+_AI_MCTS = threading.local()
+
+
+def mcts_merge(*tweaks):
+    merged = {"set": {}, "mul": {}, "add": {}}
+    for tweak in tweaks:
+        for part in ("set", "mul", "add"):
+            for k, v in (tweak or {}).get(part, {}).items():
+                if part == "mul":
+                    merged["mul"][k] = merged["mul"].get(k, 1.0) * v
+                elif part == "add":
+                    merged["add"][k] = merged["add"].get(k, 0.0) + v
+                else:
+                    merged["set"][k] = v
+    return merged
+
+
+def mcts_apply(P, tweak):
+    Q = dict(P)
+    Q.update(tweak["set"])
+    for k, v in tweak["mul"].items():
+        Q[k] = float(Q.get(k, 1.0 if k == "own_value" else 0.0)) * v
+    for k, v in tweak["add"].items():
+        Q[k] = float(Q.get(k, 0.0)) + v
+    return Q
+
+
+@contextlib.contextmanager
+def mcts_tweak(*tweaks):
+    previous = getattr(_AI_MCTS, "tweak", None)
+    _AI_MCTS.tweak = mcts_merge(*tweaks)
+    try:
+        yield
+    finally:
+        _AI_MCTS.tweak = previous
+
+
+_lw_mcts_previous_ai_params = ai_params
+
+
+def ai_params(level):
+    P = _lw_mcts_previous_ai_params(level)
+    tweak = getattr(_AI_MCTS, "tweak", None)
+    return mcts_apply(P, tweak) if tweak else P
+
+
+def mcts_start_state(bundle):
+    """Copie de la partie, productions privées effacées (rien n'est espionné)."""
+    b = ai_copy({k: v for k, v in bundle.items() if k not in ("draft", "committed")})
+    b["draft"] = None
+    b["committed"] = None
+    g = b["game"]
+    if g["phase"] == "build":
+        g["ready"] = []
+        g["active"] = g["first"]
+    return b
+
+
+def mcts_value(g, me, level):
+    try:
+        return float(ai_evaluate(g, me, ai_params(level)))
+    except AI_ERRORS:
+        return float(ai_material(g, me, ai_params(level)))
+
+
+def mcts_rollout(bundle, me, level, mine, theirs):
+    """Joue le tour en cours jusqu'à la récolte suivante ; note pour « me »."""
+    b = mcts_start_state(bundle)
+    horizon = b["game"]["turn"]
+    _AI_MCTS.inside = True
+    try:
+        for _ in range(60):
+            g = b["game"]
+            if g["winner"] is not None or g["turn"] > horizon:
+                break
+            seat = g["active"]
+            b["ai"] = {"seat": seat, "level": level if seat == me else MCTS_OPPONENT_LEVEL}
+            g["curtain"] = False
+            signature = (g["turn"], g["phase"], g["active"], len(g["log"]))
+            with mcts_tweak(MCTS_PROFILES[mine if seat == me else theirs], MCTS_FAST):
+                try:
+                    _lw_mcts_previous_ai_take_turn(b)
+                except AI_ERRORS:
+                    pass
+                g = b["game"]
+                if (g["turn"], g["phase"], g["active"], len(g["log"])) == signature and g["winner"] is None:
+                    try:
+                        ai_force_pass(b)
+                    except AI_ERRORS:
+                        break
+    finally:
+        _AI_MCTS.inside = False
+    return mcts_value(b["game"], me, level)
+
+
+def mcts_decide(bundle, me, level, budget=None):
+    """Stratégie du tour. À chaque tirage, l'adversaire simulé reçoit une
+    stratégie au hasard et les 4 stratégies de l'IA l'affrontent toutes
+    (comparaison appariée : l'écart vient de la stratégie, pas du tirage).
+    On ne quitte la stratégie équilibrée que pour un gain net."""
+    g = bundle["game"]
+    rng = _mcts_random.Random(f"{bundle.get('game_id') or ''}:{g['turn']}:{me}")
+    names = list(MCTS_PROFILES)
+    opponents = [name for name, _ in MCTS_OPPONENT_MIX]
+    weights = [w for _, w in MCTS_OPPONENT_MIX]
+    stats = {name: {"n": 0, "sum": 0.0} for name in names}
+    deadline = time.time() + (MCTS_BUDGET if budget is None else budget)
+    total = rounds = 0
+    while total + len(names) <= MCTS_MAX_ROLLOUTS and (rounds == 0 or time.time() < deadline):
+        theirs = rng.choices(opponents, weights)[0]
+        for mine in names:
+            value = mcts_rollout(bundle, me, level, mine, theirs)
+            stats[mine]["n"] += 1
+            stats[mine]["sum"] += value
+            total += 1
+        rounds += 1
+    means = {name: s["sum"] / s["n"] for name, s in stats.items() if s["n"]}
+    best = max(means, key=means.get)
+    if best != "equilibre" and means[best] - means.get("equilibre", -1e18) < MCTS_MARGIN:
+        best = "equilibre"
+    return {
+        "turn": g["turn"], "profile": best, "rollouts": total,
+        "means": {name: round(v) for name, v in means.items()},
+        "visits": {name: s["n"] for name, s in stats.items()},
+    }
+
+
+def mcts_enabled(bundle):
+    config = ai_config(bundle)
+    return (
+        config is not None and config.get("mcts") and config.get("level") in MCTS_LEVELS
+        and not getattr(_AI_MCTS, "inside", False)
+    )
+
+
+def mcts_profile_now(bundle):
+    config = ai_config(bundle) or {}
+    choice = config.get("mcts_choice") or {}
+    if choice.get("turn") != bundle["game"]["turn"]:
+        return None
+    return choice.get("profile")
+
+
+_lw_mcts_previous_ai_take_turn = ai_take_turn
+_lw_mcts_previous_ai_build_phase = ai_build_phase
+_lw_mcts_previous_ai_move_step = ai_move_step
+
+
+def ai_build_phase(bundle, me, level):
+    if not mcts_enabled(bundle):
+        return _lw_mcts_previous_ai_build_phase(bundle, me, level)
+    g = bundle["game"]
+    if mcts_profile_now(bundle) is None:
+        # Début de la production : choix de la stratégie du tour.
+        try:
+            choice = mcts_decide(bundle, me, level)
+        except AI_ERRORS:
+            choice = {"turn": g["turn"], "profile": "equilibre", "rollouts": 0, "means": {}, "visits": {}}
+        ai_config(bundle)["mcts_choice"] = choice
+    with mcts_tweak(MCTS_PROFILES[mcts_profile_now(bundle) or "equilibre"]):
+        return _lw_mcts_previous_ai_build_phase(bundle, me, level)
+
+
+def ai_move_step(bundle, me, level):
+    profile = mcts_profile_now(bundle) if mcts_enabled(bundle) else None
+    if profile is None:
+        return _lw_mcts_previous_ai_move_step(bundle, me, level)
+    with mcts_tweak(MCTS_PROFILES[profile]):
+        return _lw_mcts_previous_ai_move_step(bundle, me, level)
+
+
+_lw_mcts_previous_ai_autoplay = ai_autoplay
+
+
+def ai_autoplay():
+    """Message après le tour de l'IA : la stratégie retenue par le MCTS."""
+    config = ai_config(st.session_state.get("bundle"))
+    previous = dict((config or {}).get("mcts_choice") or {})
+    thinking = None
+    if config is not None and config.get("mcts"):
+        thinking = st.empty()
+        thinking.info("🧠 L'IA réfléchit (simulations MCTS)…")
+    try:
+        _lw_mcts_previous_ai_autoplay()
+    finally:
+        if thinking is not None:
+            thinking.empty()
+    config = ai_config(st.session_state.get("bundle"))
+    choice = (config or {}).get("mcts_choice") or {}
+    if choice and choice != previous and choice.get("profile") in MCTS_PROFILES:
+        note = (
+            f"🧠 Réflexion MCTS : stratégie « {MCTS_PROFILES[choice['profile']]['label']} » "
+            f"retenue après {choice.get('rollouts', 0)} simulations."
+        )
+        message = st.session_state.get("ui_message") or ""
+        st.session_state.ui_message = f"{message}\n\n{note}" if message else note
 
 
 if __name__ == "__main__":
