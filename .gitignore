@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 profils.json
 profils.tmp
+
+# Secrets et bilans locaux de l'adversaire Claude
+.streamlit/secrets.toml
+rapports_claude/

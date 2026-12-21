@@ -16299,13 +16299,27 @@ def render_home():
                 "Faction de l'IA", faction_ids, index=faction_ids.index(DEFERLANTS),
                 format_func=lambda fid: FACTIONS[fid]["name"], key="ai_home_theirs",
             )
-        level = st.radio(
-            "Niveau de l'IA", list(AI_LEVELS), index=1, horizontal=True,
-            format_func=AI_LEVELS.get, key="ai_home_level",
+        brain = st.radio(
+            "Adversaire", ["algo", "claude"], horizontal=True,
+            format_func=lambda v: "🧮 IA du jeu" if v == "algo" else "🤖 Claude Opus 5.5 (expérimental, payant)",
+            key="ai_home_brain",
         )
-        st.caption(AI_LEVEL_TEXT[level])
+        if brain == "claude":
+            level = "expert"
+            st.caption(
+                "Claude Opus 5.5 (effort medium) commande l'IA : à chaque phase il lit la partie et donne ses ordres, "
+                "que le moteur du jeu exécute. Environ une minute de réflexion par phase ; chaque appel est facturé "
+                "sur ton compte Anthropic (connexion « ant auth login » ou clé ANTHROPIC_API_KEY). "
+                "En fin de partie, Claude écrit un bilan dans le dossier rapports_claude."
+            )
+        else:
+            level = st.radio(
+                "Niveau de l'IA", list(AI_LEVELS), index=1, horizontal=True,
+                format_func=AI_LEVELS.get, key="ai_home_level",
+            )
+            st.caption(AI_LEVEL_TEXT[level])
         mcts = False
-        if level in ("expert", "sanguinaire"):
+        if brain == "algo" and level in ("expert", "sanguinaire"):
             mcts = st.checkbox(
                 "🧠 Réflexion MCTS : avant chaque tour, l'IA simule plusieurs stratégies et garde la meilleure "
                 "(plus forte, environ 12 s de réflexion en plus par tour)",
@@ -16331,7 +16345,7 @@ def render_home():
         if st.button("⚔️ Lancer la partie contre l'IA", type="primary", disabled=same, key="ai_home_start"):
             # L'IA joue en haut du plateau (siège 0), toi en bas (siège 1).
             bundle = new_bundle(1 if human_first else 0, 0, int(minutes), mode, (theirs, mine))
-            bundle["ai"] = {"seat": 0, "level": level, "mcts": bool(mcts)}
+            bundle["ai"] = {"seat": 0, "level": level, "mcts": bool(mcts), "claude": brain == "claude"}
             reset_session(bundle)
             st.rerun()
     _lw_ai_previous_render_home()
@@ -22222,6 +22236,524 @@ def ai_autoplay():
         )
         message = st.session_state.get("ui_message") or ""
         st.session_state.ui_message = f"{message}\n\n{note}" if message else note
+
+
+# ============================================================
+# ADVERSAIRE CLAUDE (Claude Opus 5.5, effort medium)
+# Claude commande l'IA : à chaque phase, il lit la partie et donne ses
+# ordres (posture, unités et bâtiments voulus, améliorations, âge, cibles
+# prioritaires, pièces à protéger). Le moteur les exécute avec ses propres
+# règles : chaque coup reste légal. Sans réponse de Claude (pas de clé,
+# réseau, refus), l'IA Expert joue seule cette phase.
+# Après la partie, Claude écrit un bilan, enregistré dans rapports_claude/.
+# ============================================================
+
+CLAUDE_MODEL = "claude-opus-5-5"
+CLAUDE_EFFORT = "medium"
+CLAUDE_LEVEL = "expert"            # moteur qui exécute les ordres
+CLAUDE_REPORTS_DIR = Path(__file__).resolve().parent / "rapports_claude"
+# Tarifs Claude Opus 5.5 ($ par million de jetons ; écriture en cache 1 h = 2 × l'entrée).
+CLAUDE_PRICES = {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 8.0}
+CLAUDE_POSTURES = ("equilibre", "assaut", "prudence", "economie")
+
+_AI_CLAUDE = threading.local()
+_CLAUDE_CLIENT = [None]
+
+CLAUDE_ORDERS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "analyse": {"type": "string", "description": "Lecture de la situation, 2 à 4 phrases."},
+        "posture": {"type": "string", "enum": list(CLAUDE_POSTURES)},
+        "passer_age": {"type": "boolean", "description": "Production : passer à l'âge suivant maintenant."},
+        "unites": {
+            "type": "array",
+            "description": "Production : unités à recruter en priorité (noms exacts), la plus importante d'abord.",
+            "items": {"type": "string"},
+        },
+        "batiments": {
+            "type": "array",
+            "description": "Production : bâtiments à construire en priorité (noms exacts).",
+            "items": {"type": "string"},
+        },
+        "ameliorations": {
+            "type": "array",
+            "description": "Production : améliorations à acheter maintenant (noms exacts).",
+            "items": {"type": "string"},
+        },
+        "cibles": {
+            "type": "array",
+            "description": "Manœuvres : numéros (#) des pièces ennemies à abattre en priorité.",
+            "items": {"type": "integer"},
+        },
+        "proteger": {
+            "type": "array",
+            "description": "Numéros (#) de tes pièces à ne pas exposer.",
+            "items": {"type": "integer"},
+        },
+        "note": {"type": "string", "description": "Ce que tu retiens pour la suite (adversaire, mécaniques), 1 à 3 phrases."},
+    },
+    "required": ["analyse", "posture", "passer_age", "unites", "batiments", "ameliorations", "cibles", "proteger", "note"],
+    "additionalProperties": False,
+}
+
+
+# ------------------------------------------------------------
+# Règles et données du jeu (identiques d'une partie à l'autre : en cache)
+# ------------------------------------------------------------
+
+def claude_faction_units(fid):
+    if fid == VAGABONDS:
+        return list(VAG_UNITS)
+    names = []
+    for data in FACTIONS[fid]["buildings"].values():
+        names.extend(u for u in data.get("units", []) if u not in names)
+    return names
+
+
+def claude_rules_text():
+    lines = [
+        "Tu es le commandant d'une faction dans « The Four Realms », un jeu de stratégie au tour par tour "
+        "sur un plateau d'hexagones, contre un joueur humain.",
+        "",
+        "## Déroulement",
+        "- Chaque tour : une phase de PRODUCTION (les deux camps produisent en même temps, en secret ; "
+        "le joueur 1 du tour, qui change à chaque tour, est prioritaire sur les cases), puis une phase de "
+        "MANŒUVRES (les unités se déplacent et attaquent ; le joueur 1 ouvre les manœuvres).",
+        "- Récolte au début de chaque tour : chaque base récolte l'or ou le mana des cases de ressource voisines "
+        "(×1, ×2 ou ×3 selon la case) ; une case n'est récoltée que par la première base posée à côté.",
+        "- Les PF (points de force) sont à la fois la vie et la puissance d'attaque d'une pièce.",
+        "- Unités volantes : hors d'atteinte du corps à corps. Unités invisibles : seulement visibles près d'un détecteur.",
+        "- Victoire : détruire 3 bases ennemies (ou, en partie chronométrée, avoir le meilleur score à la fin).",
+        "- Changer d'âge débloque de nouvelles unités et de nouveaux bâtiments.",
+        "",
+        "## Ton rôle",
+        "Tu ne joues pas les coups case par case : un moteur les exécute à partir de tes ordres, en respectant les "
+        "règles. À chaque phase tu reçois l'état de la partie et tu réponds par des ordres :",
+        "- posture : equilibre, assaut (avancer et frapper, accepter des pertes), prudence (garder ses unités, "
+        "défendre), economie (s'étendre, investir, changer d'âge tôt) ;",
+        "- en production : unités et bâtiments prioritaires, améliorations à acheter, passer à l'âge suivant ou non ;",
+        "- en manœuvres : pièces ennemies à abattre en priorité (cibles) et tes pièces à protéger.",
+        "Utilise uniquement les noms exacts et les numéros (#) donnés. Le moteur dépense le reste des ressources "
+        "au mieux. Ton but est de gagner : lis le jeu de l'adversaire et adapte-toi.",
+        "",
+        "## Âges",
+    ]
+    for age, cost in sorted(AGE_COSTS.items()):
+        lines.append(f"- Âge {age} : {cost['gold']} or + {cost['mana']} mana.")
+    for fid, faction in FACTIONS.items():
+        lines += ["", f"## Faction : {faction['name']} (base : {faction.get('base', '?')})"]
+        prereq = [f"âge {age} après « {name} »" for (f, age), name in sorted(AGE_PREREQUISITES.items()) if f == fid and name]
+        if prereq:
+            lines.append("Bâtiment requis pour changer d'âge : " + ", ".join(prereq) + ".")
+        table = HARVEST_BY_AGE.get(fid)
+        if table:
+            lines.append("Récolte d'une base : " + ", ".join(
+                f"âge {a} : {g} or ou {m} mana" for a, (g, m) in sorted(table.items())
+            ) + ".")
+        if faction["buildings"]:
+            lines.append("Bâtiments :")
+            for name, data in faction["buildings"].items():
+                units = ", ".join(data.get("units", [])) or "aucune unité"
+                lines.append(
+                    f"- {name} : {data.get('cost', '?')} or"
+                    + (f" + {data['mana']} mana" if data.get("mana") else "")
+                    + f", âge {BUILDING_AGES.get(name, 1)}, {data.get('pf', '?')} PF, au plus {data.get('limit', '?')} ; recrute : {units}."
+                )
+        lines.append("Unités :")
+        for name in claude_faction_units(fid):
+            data = UNITS.get(name, {})
+            extra = " ".join(UNIT_BONUS.get(name, []))
+            lines.append(
+                f"- {name} : {data.get('cost', '?')} or"
+                + (f" + {data['mana']} mana" if data.get("mana") else "")
+                + (f" (par {data['batch']})" if data.get("batch", 1) > 1 else "")
+                + f", âge {UNIT_AGES.get(name, 1)}, {data.get('pf', '?')} PF, déplacement {data.get('move', '?')}, "
+                + (f"portée {data['range']}" if data.get("range") else "corps à corps")
+                + (f". {extra}" if extra else ".")
+            )
+        if fid == VAGABONDS:
+            lines.append("Héros (ils servent de bases et produisent les unités) :")
+            for hero, bonus in HERO_BONUS.items():
+                lines.append(f"- {hero} : " + " ".join(bonus))
+        upgrades = [(n, u) for n, u in UPGRADES.items() if u.get("owner") == fid]
+        if upgrades:
+            lines.append("Améliorations :")
+            for name, up in upgrades:
+                lines.append(
+                    f"- {name} : {up.get('cost', 0)} or" + (f" + {up['mana']} mana" if up.get("mana") else "")
+                    + f", âge {up.get('age', 1)}" + (f", au bâtiment {up['building']}" if up.get("building") else "")
+                    + f". {up.get('effect', '')}"
+                )
+    return "\n".join(lines)
+
+
+_CLAUDE_RULES = [None]
+
+
+def claude_rules():
+    if _CLAUDE_RULES[0] is None:
+        _CLAUDE_RULES[0] = claude_rules_text()
+    return _CLAUDE_RULES[0]
+
+
+# ------------------------------------------------------------
+# État de la partie, vu par la faction de Claude (rien de caché n'est montré)
+# ------------------------------------------------------------
+
+def claude_piece_line(g, e):
+    status = []
+    if e.get("wait"):
+        status.append(f"en attente {e['wait']}")
+    if e.get("frozen_until_turn") and e["frozen_until_turn"] >= g["turn"]:
+        status.append("gelée")
+    if is_hero(e):
+        status.append("héros")
+    pf = f"{float(e['pf']):g}"
+    return f"#{e['id']} {e['name']} en {coord(e['pos'])} ({pf} PF{', ' + ', '.join(status) if status else ''})"
+
+
+def claude_state_text(bundle, me, phase):
+    g = bundle["game"]
+    them = 1 - me
+    mine_f, their_f = faction_of(g, me), faction_of(g, them)
+    player = g["players"][me]
+    lines = [
+        f"# Tour {g['turn']} — phase de {'PRODUCTION' if phase == 'build' else 'MANŒUVRES'}",
+        f"Tu commandes : {mine_f['name']}. Adversaire (humain) : {their_f['name']}.",
+        f"Joueur 1 de ce tour (prioritaire, ouvre les manœuvres) : {faction_of(g, g['first'])['name']}.",
+        f"Tes ressources : {player['gold']} or, {player['mana']} mana. Ton âge : {player.get('age', 1)}. "
+        f"Âge adverse : {g['players'][them].get('age', 1)}.",
+        f"Bases ennemies détruites : toi {player.get('bases', 0)}, adversaire {g['players'][them].get('bases', 0)} "
+        f"(3 pour gagner).",
+        f"Tes améliorations : {', '.join(player.get('upgrades', [])) or 'aucune'}.",
+    ]
+    own = [e for e in g["entities"] if e["owner"] == me]
+    enemy = [e for e in g["entities"] if e["owner"] == them and visible_to_player(g, e, me)]
+    for title, pieces in (("Tes pièces", own), ("Pièces ennemies visibles", enemy)):
+        lines.append(f"\n## {title}")
+        for kind, label in (("base", "Bases"), ("building", "Bâtiments"), ("unit", "Unités")):
+            group = [claude_piece_line(g, e) for e in pieces if (e["kind"] == kind and not is_hero(e)) or (kind == "base" and is_hero(e))]
+            if group:
+                lines.append(f"{label} : " + " ; ".join(group))
+    res = []
+    for k, (kind, mult) in sorted(g["resources"].items()):
+        q, r = (int(v) for v in k.split(","))
+        res.append(f"{coord((q, r))} {'or' if kind == 'gold' else 'mana'}×{mult}")
+    lines.append("\n## Cases de ressource\n" + ", ".join(res))
+    if phase == "build":
+        lines.append("\n## Ce que tu peux produire")
+        fid = faction_id(g, me)
+        age = player.get("age", 1)
+        units = [n for n in claude_faction_units(fid) if UNIT_AGES.get(n, 1) <= age]
+        lines.append("Unités de ton âge : " + ", ".join(
+            f"{n} ({UNITS[n].get('cost', 0)} or{' + ' + str(UNITS[n]['mana']) + ' mana' if UNITS[n].get('mana') else ''})"
+            for n in units if n in UNITS
+        ))
+        buildable = [n for n in FACTIONS[fid]["buildings"] if building_is_available(g, me, n)]
+        if buildable:
+            lines.append("Bâtiments disponibles : " + ", ".join(buildable))
+        ups = [
+            n for n, u in UPGRADES.items()
+            if u.get("owner") == fid and n not in player.get("upgrades", []) and u.get("age", 1) <= age
+        ]
+        if ups:
+            lines.append("Améliorations achetables à ton âge : " + ", ".join(ups))
+        nxt = AGE_COSTS.get(age + 1)
+        if nxt:
+            need = AGE_PREREQUISITES.get((fid, age + 1))
+            ready = not need or building_is_completed(g, me, need)
+            lines.append(
+                f"Âge {age + 1} : {nxt['gold']} or + {nxt['mana']} mana"
+                + (f", prérequis « {need} » {'construit' if ready else 'MANQUANT'}" if need else "") + "."
+            )
+    journal = [e for e in g.get("journal") or [] if int(e.get("round", 0)) >= g["turn"] - 1][-25:]
+    if journal:
+        lines.append("\n## Derniers événements")
+        for e in journal:
+            who = faction_of(g, e["owner"])["name"] if e.get("owner") in (0, 1) else "?"
+            lines.append(f"- T{e.get('turn', '')} {who} : {e.get('text', '')}")
+    notes = [c for c in (ai_config(bundle) or {}).get("claude_log", []) if c.get("note")][-4:]
+    if notes:
+        lines.append("\n## Tes notes des phases précédentes")
+        lines += [f"- T{c['turn']} {c['phase']} : {c['note']}" for c in notes]
+    lines.append("\nDonne tes ordres pour cette phase.")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------
+# Appel à Claude
+# ------------------------------------------------------------
+
+def claude_client():
+    if _CLAUDE_CLIENT[0] is None:
+        import anthropic
+        key = None
+        try:
+            key = st.secrets.get("ANTHROPIC_API_KEY")
+        except Exception:
+            key = None
+        _CLAUDE_CLIENT[0] = anthropic.Anthropic(api_key=key, timeout=300.0) if key else anthropic.Anthropic(timeout=300.0)
+    return _CLAUDE_CLIENT[0]
+
+
+def claude_usage_cost(usage):
+    u = {
+        "input": getattr(usage, "input_tokens", 0) or 0,
+        "output": getattr(usage, "output_tokens", 0) or 0,
+        "cache_read": getattr(usage, "cache_read_input_tokens", 0) or 0,
+        "cache_write": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+    }
+    u["cost"] = sum(u[k] * CLAUDE_PRICES[k] for k in CLAUDE_PRICES) / 1_000_000
+    return u
+
+
+def claude_request(messages, schema=None, max_tokens=16000):
+    """(texte, usage) ; lève une exception en cas d'échec ou de refus."""
+    params = dict(
+        model=CLAUDE_MODEL,
+        max_tokens=max_tokens,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        system=[{"type": "text", "text": claude_rules(), "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+        output_config={"effort": CLAUDE_EFFORT},
+        messages=messages,
+    )
+    if schema is not None:
+        params["output_config"]["format"] = {"type": "json_schema", "schema": schema}
+    response = claude_client().beta.messages.create(**params)
+    if response.stop_reason == "refusal":
+        raise RuntimeError("Claude a refusé de répondre")
+    if response.stop_reason == "max_tokens":
+        raise RuntimeError("réponse de Claude tronquée")
+    text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+    return text, claude_usage_cost(response.usage)
+
+
+def claude_orders(bundle, me, phase):
+    """Ordres de Claude pour cette phase (un seul appel par phase), ou None."""
+    config = ai_config(bundle)
+    g = bundle["game"]
+    key = f"{g['turn']}:{phase}"
+    cache = config.setdefault("claude_orders", {})
+    if key in cache:
+        return cache[key]
+    start = time.time()
+    entry = {"turn": g["turn"], "phase": "production" if phase == "build" else "manœuvres"}
+    orders = None
+    try:
+        text, usage = claude_request([{"role": "user", "content": claude_state_text(bundle, me, phase)}], CLAUDE_ORDERS_SCHEMA)
+        orders = json.loads(text)
+        entry.update(usage)
+        entry.update({k: orders.get(k) for k in ("analyse", "posture", "note")})
+        entry["ordres"] = {k: orders.get(k) for k in ("passer_age", "unites", "batiments", "ameliorations", "cibles", "proteger")}
+    except Exception as exc:  # Claude indisponible : l'IA Expert joue seule
+        entry["erreur"] = f"{type(exc).__name__}: {exc}"[:300]
+    entry["secondes"] = round(time.time() - start, 1)
+    config.setdefault("claude_log", []).append(entry)
+    # Seules les ordres de la phase en cours servent : on ne garde que les derniers.
+    cache.clear()
+    cache[key] = orders
+    return orders
+
+
+def claude_enabled(bundle):
+    config = ai_config(bundle)
+    return config is not None and config.get("claude") and not getattr(_AI_MCTS, "inside", False)
+
+
+@contextlib.contextmanager
+def claude_orders_active(orders, me):
+    previous = getattr(_AI_CLAUDE, "orders", None)
+    _AI_CLAUDE.orders = (me, orders) if orders else None
+    try:
+        if orders and orders.get("posture") in MCTS_PROFILES:
+            with mcts_tweak(MCTS_PROFILES[orders["posture"]]):
+                yield
+        else:
+            yield
+    finally:
+        _AI_CLAUDE.orders = previous
+
+
+def claude_current(me):
+    active = getattr(_AI_CLAUDE, "orders", None)
+    return active[1] if active and active[0] == me else None
+
+
+# ------------------------------------------------------------
+# Les ordres pilotent l'IA existante
+# ------------------------------------------------------------
+
+_lw_claude_previous_ai_build_phase = ai_build_phase
+_lw_claude_previous_ai_move_step = ai_move_step
+_lw_claude_previous_ai_production = ai_production
+_lw_claude_previous_ai_unit_score = ai_unit_score
+_lw_claude_previous_ai_wanted_buildings = ai_wanted_buildings
+_lw_claude_previous_ai_age_due = ai_age_due
+_lw_claude_previous_ai_piece_value = ai_piece_value
+
+
+def ai_build_phase(bundle, me, level):
+    if not claude_enabled(bundle):
+        return _lw_claude_previous_ai_build_phase(bundle, me, level)
+    orders = claude_orders(bundle, me, "build")
+    with claude_orders_active(orders, me):
+        return _lw_claude_previous_ai_build_phase(bundle, me, level)
+
+
+def ai_move_step(bundle, me, level):
+    if not claude_enabled(bundle):
+        return _lw_claude_previous_ai_move_step(bundle, me, level)
+    orders = claude_orders(bundle, me, "move")
+    with claude_orders_active(orders, me):
+        return _lw_claude_previous_ai_move_step(bundle, me, level)
+
+
+def ai_production(draft, me, level):
+    orders = claude_current(me)
+    g = draft
+    if orders:
+        # Améliorations demandées, puis l'âge : avant le reste de la production.
+        fid = faction_id(g, me)
+        for name in orders.get("ameliorations") or []:
+            up = UPGRADES.get(name)
+            if up and up.get("owner") == fid and name not in g["players"][me].get("upgrades", []):
+                g = ai_try(g, purchase_upgrade, me, name) or g
+        if orders.get("passer_age") and g["players"][me].get("age", 1) < 3:
+            g = ai_try_age(g, me)
+    return _lw_claude_previous_ai_production(g, me, level)
+
+
+def ai_unit_score(g, me, name, P, want_mana, boosted):
+    score = _lw_claude_previous_ai_unit_score(g, me, name, P, want_mana, boosted)
+    orders = claude_current(me)
+    wanted = (orders or {}).get("unites") or []
+    if not wanted or not score or score <= 0:
+        return score
+    if name in wanted:
+        return score * (3.0 - 0.5 * min(3, wanted.index(name)))
+    return score * 0.35
+
+
+def ai_wanted_buildings(g, me, P, goal=None, want_mana=False):
+    wanted = _lw_claude_previous_ai_wanted_buildings(g, me, P, goal, want_mana)
+    orders = claude_current(me)
+    asked = [
+        n for n in (orders or {}).get("batiments") or []
+        if n in FACTIONS[faction_id(g, me)]["buildings"] and building_is_available(g, me, n)
+    ]
+    return list(dict.fromkeys(asked + list(wanted))) if asked else wanted
+
+
+def ai_age_due(g, me, P):
+    orders = claude_current(me)
+    if orders is not None:
+        # Claude décide du changement d'âge (déjà tenté s'il l'a demandé).
+        return False
+    return _lw_claude_previous_ai_age_due(g, me, P)
+
+
+def ai_piece_value(g, e):
+    value = _lw_claude_previous_ai_piece_value(g, e)
+    active = getattr(_AI_CLAUDE, "orders", None)
+    if not active or not active[1]:
+        return value
+    me, orders = active
+    if e["owner"] != me and e["id"] in (orders.get("cibles") or []):
+        return value * 1.8
+    if e["owner"] == me and e["id"] in (orders.get("proteger") or []):
+        return value * 1.6
+    return value
+
+
+# ------------------------------------------------------------
+# Bilan de fin de partie
+# ------------------------------------------------------------
+
+def claude_game_report(bundle):
+    """Bilan écrit par Claude, enregistré dans rapports_claude/ ; renvoie le chemin."""
+    config = ai_config(bundle)
+    g = bundle["game"]
+    me = config["seat"]
+    log_lines = []
+    for c in config.get("claude_log", []):
+        if c.get("erreur"):
+            log_lines.append(f"- T{c['turn']} {c['phase']} : (pas de réponse : {c['erreur']})")
+        else:
+            log_lines.append(
+                f"- T{c['turn']} {c['phase']} : posture {c.get('posture')} ; ordres {json.dumps(c.get('ordres'), ensure_ascii=False)} ; "
+                f"analyse : {c.get('analyse')} ; note : {c.get('note')}"
+            )
+    result = "victoire de Claude" if g["winner"] == me else ("défaite de Claude" if g["winner"] == 1 - me else "match nul")
+    stats = [
+        f"Résultat : {result}, au tour {g['turn']}.",
+        f"Bases détruites : Claude {g['players'][me].get('bases', 0)}, humain {g['players'][1 - me].get('bases', 0)}.",
+        f"Claude jouait {faction_of(g, me)['name']} contre {faction_of(g, 1 - me)['name']}.",
+    ]
+    journal = [f"- T{e.get('turn', '')} {faction_of(g, e['owner'])['name'] if e.get('owner') in (0, 1) else '?'} : {e.get('text', '')}"
+               for e in (g.get("journal") or [])[-80:]]
+    prompt = "\n".join(
+        ["# Fin de partie", *stats, "", "## Tes ordres et notes, phase par phase", *log_lines,
+         "", "## Fin du journal de la partie", *journal, "",
+         "Rédige en français un bilan de cette partie, en Markdown, pour l'auteur du jeu :",
+         "1. Ce qui a marché et ce qui a échoué dans ta stratégie.",
+         "2. Comment jouait l'humain (production, agressivité, unités préférées, erreurs, points forts).",
+         "3. Ce que tu as compris des mécaniques du jeu (unités ou combinaisons fortes, déséquilibres, pièges).",
+         "4. Des recommandations concrètes pour programmer une IA sur mesure pour ce jeu "
+         "(règles de production, de ciblage, de timing des âges, contres par faction)."]
+    )
+    text, usage = claude_request([{"role": "user", "content": prompt}], schema=None, max_tokens=16000)
+    calls = [c for c in config.get("claude_log", []) if "cost" in c]
+    total = sum(c["cost"] for c in calls) + usage["cost"]
+    seconds = [c["secondes"] for c in config.get("claude_log", [])]
+    CLAUDE_REPORTS_DIR.mkdir(exist_ok=True)
+    name = f"{time.strftime('%Y-%m-%d_%H%M')}_{(bundle.get('game_id') or 'partie')[:8]}.md"
+    path = CLAUDE_REPORTS_DIR / name
+    body = [
+        f"# Bilan de Claude — {faction_of(g, me)['name']} contre {faction_of(g, 1 - me)['name']}",
+        "", *stats,
+        f"Appels à Claude : {len(calls)} réussis sur {len(config.get('claude_log', []))} ; "
+        f"réflexion moyenne {sum(seconds) / max(1, len(seconds)):.0f} s par phase ; coût estimé {total:.2f} $.",
+        "", "## Bilan", "", text, "", "## Ordres et notes, phase par phase", "", *log_lines,
+    ]
+    path.write_text("\n".join(body), encoding="utf-8")
+    return path
+
+
+_lw_claude_previous_ai_autoplay = ai_autoplay
+
+
+def ai_autoplay():
+    bundle = st.session_state.get("bundle")
+    config = ai_config(bundle)
+    if config is None or not config.get("claude"):
+        return _lw_claude_previous_ai_autoplay()
+    thinking = st.empty()
+    g = bundle["game"] if isinstance(bundle.get("game"), dict) else None
+    if g is not None and g["winner"] is None and g["active"] == config["seat"]:
+        thinking.info("🤖 Claude réfléchit à ses ordres (environ une minute)…")
+    try:
+        _lw_claude_previous_ai_autoplay()
+    finally:
+        thinking.empty()
+    bundle = st.session_state.get("bundle")
+    config = ai_config(bundle)
+    g = bundle["game"]
+    if g["winner"] is not None and not config.get("claude_report"):
+        config["claude_report"] = "en cours"
+        note = st.empty()
+        note.info("📜 Claude rédige son bilan de la partie…")
+        try:
+            path = claude_game_report(bundle)
+            config["claude_report"] = str(path)
+            st.session_state.ui_message = (
+                (st.session_state.get("ui_message") or "")
+                + f"\n\n📜 Bilan de Claude enregistré : {path}"
+            )
+        except Exception as exc:
+            config["claude_report"] = f"échec : {exc}"
+        finally:
+            note.empty()
 
 
 if __name__ == "__main__":
