@@ -819,6 +819,7 @@
       if (piece.frozen_until_turn && piece.frozen_until_turn >= args.turn) status = "❄ GELÉ";
       else if (piece.invisible && !piece.planted) status = "👻 INVISIBLE";
       else if (piece.wait > 0) status = `ATTENTE ${piece.wait}`;
+      else if (piece.established) status = piece.reload > 0 ? `ÉTABLIE · RECHARGE ${piece.reload}` : "ÉTABLIE";
       else if (piece.reload > 0) status = `RECHARGE ${piece.reload}`;
       else if (piece.planted) status = "PLANTÉ";
       else if (piece.blocked) status = "BLOQUÉ";
@@ -1079,7 +1080,7 @@
     }
     function floatText(c, label, color, delay = 0) {
       setTimeout(() => {
-        const node = svgNode("text", { x: c.x, y: c.y - 10, "text-anchor": "middle", "font-size": 22, "font-weight": 900, fill: color, stroke: "#ffffff", "stroke-width": 4, "paint-order": "stroke" }, label);
+        const node = svgNode("text", { x: c.x, y: c.y - 10, "text-anchor": "middle", "font-size": 22, "font-weight": 900, fill: color, stroke: pfOutline(color), "stroke-width": 4, "paint-order": "stroke" }, label);
         fxLayer.appendChild(node);
         tween(1400, t => {
           node.setAttribute("y", String(c.y - 10 - 34 * easeOut(t)));
@@ -1258,13 +1259,14 @@
       else { dust(c, 0.8); }
     }
 
-    const PF_DEALT = "#dc2626";     // PF infligés par l'attaquant : rouge
-    const PF_TAKEN = "#facc15";     // PF infligés en riposte par le défenseur : jaune
-    const PF_HEAL = "#16a34a";      // PF regagnés (sorts de soutien)
+    // Chaque PF porte la couleur de la faction qui l'inflige (attaque ou
+    // riposte) ou qui soigne. Contour sombre pour les Vagabonds, en blanc.
+    function pfColor(faction) { return (FACTION_COLORS[faction] || { fill: "#57534e" }).fill; }
+    function pfOutline(color) { return color === FACTION_COLORS[3].fill ? "#1c1917" : "#ffffff"; }
     function pfNumber(value) { return String(Math.round(value * 10) / 10).replace(".", ","); }
     function hitLabel(hit, ev) {
-      if (hit.damage) return { text: `−${pfNumber(hit.damage)} PF`, color: hit.owner === ev.owner ? PF_TAKEN : PF_DEALT };
-      if (hit.heal) return { text: `+${pfNumber(hit.heal)} PF`, color: PF_HEAL };
+      if (hit.damage) return { text: `−${pfNumber(hit.damage)} PF`, color: pfColor(hit.by) };
+      if (hit.heal) return { text: `+${pfNumber(hit.heal)} PF`, color: pfColor(hit.by) };
       if (hit.status) return { text: hit.status, color: "#0369a1" };
       return null;
     }
@@ -1277,11 +1279,11 @@
       layer.appendChild(text);
     }
 
-    // Texte flottant en plusieurs couleurs (contour sombre : le jaune reste lisible).
+    // Texte flottant en plusieurs couleurs.
     function floatSegments(c, segments, delay = 0) {
       setTimeout(() => {
-        const node = svgNode("text", { x: c.x, y: c.y - 10, "text-anchor": "middle", "font-size": 22, "font-weight": 900, stroke: "#1c1917", "stroke-width": 4, "paint-order": "stroke" });
-        segments.forEach(seg => node.appendChild(svgNode("tspan", { fill: seg.color }, seg.text)));
+        const node = svgNode("text", { x: c.x, y: c.y - 10, "text-anchor": "middle", "font-size": 22, "font-weight": 900, "stroke-width": 4, "paint-order": "stroke" });
+        segments.forEach(seg => node.appendChild(svgNode("tspan", { fill: seg.color, stroke: pfOutline(seg.color) }, seg.text)));
         fxLayer.appendChild(node);
         tween(1600, t => {
           node.setAttribute("y", String(c.y - 10 - 34 * easeOut(t)));
@@ -1292,9 +1294,10 @@
 
     function hitTexts(ev) {
       // Corps à corps : une seule ligne sur la case attaquée,
-      // PF infligés par l'attaquant (rouge) | PF infligés par le défenseur (jaune).
+      // PF de l'attaque | PF de la défense, chacun à la couleur de sa faction.
       const dealt = (ev.hits || []).filter(h => h.damage && h.owner !== ev.owner).reduce((a, h) => a + h.damage, 0);
       const taken = (ev.hits || []).filter(h => h.damage && h.owner === ev.owner).reduce((a, h) => a + h.damage, 0);
+      const riposte = (ev.hits || []).find(h => h.damage && h.owner === ev.owner);
       const combined = ev.kind === "melee" && dealt > 0 && taken > 0;
       // Force de frappe complète de l'attaquant (pas seulement les PF perdus).
       const full = ev.dealt ? Number(ev.dealt) : dealt;
@@ -1306,9 +1309,9 @@
       const onTarget = pos => target && pos && pos[0] === target[0] && pos[1] === target[1];
       if (combined) {
         floatSegments(pt(target), [
-          { text: `−${pfNumber(full)} PF`, color: PF_DEALT },
+          { text: `−${pfNumber(full)} PF`, color: pfColor(ev.faction) },
           { text: "  |  ", color: "#111827" },
-          { text: `−${pfNumber(taken)} PF`, color: PF_TAKEN },
+          { text: `−${pfNumber(taken)} PF`, color: pfColor(riposte.by) },
         ]);
       }
       // Dégâts de zone : chaque case touchée affiche les dégâts qu'elle
@@ -1317,7 +1320,7 @@
       const zoneCells = new Set(zone.map(z => keyOf(z.pos[0], z.pos[1])));
       zone.forEach((z, i) => {
         if (combined && onTarget(z.pos)) return;
-        floatText(pt(z.pos), `−${pfNumber(z.damage)} PF`, PF_DEALT, i * 120);
+        floatText(pt(z.pos), `−${pfNumber(z.damage)} PF`, pfColor(ev.faction), i * 120);
       });
       (ev.hits || []).forEach((hit, i) => {
         const c = pt(hit.pos);
@@ -1328,13 +1331,12 @@
             if (ev.dealt && hit.id === ev.target_id && hit.owner !== ev.owner) {
               label.text = `−${pfNumber(Number(ev.dealt))} PF`;
             }
-            if (label.color === PF_TAKEN) floatSegments(c, [label], i * 120);
-            else floatText(c, label.text, label.color, i * 120);
+            floatText(c, label.text, label.color, i * 120);
           }
           shakeAt(hit.pos);
           if (hit.destroyed) flashHex(c, "#dc2626");
         } else if (hit.heal) {
-          floatText(c, `+${String(Math.round(hit.heal * 10) / 10).replace(".", ",")} PF`, "#16a34a", i * 120);
+          floatText(c, `+${String(Math.round(hit.heal * 10) / 10).replace(".", ",")} PF`, pfColor(hit.by), i * 120);
         } else if (hit.status) {
           floatText(c, hit.status, "#0369a1", i * 120);
         }
@@ -1699,7 +1701,7 @@
       board.appendChild(layer);
     }
 
-    // Changement de phase : grande annonce au centre du plateau, qui
+    // Changement de phase : grande annonce au milieu de la carte, qui
     // s'efface au bout de 2 secondes (une seule fois par phase).
     // Centre (coordonnées du plateau) de la zone du plateau visible à l'écran,
     // compte tenu du défilement de la page et du zoom.
@@ -1721,6 +1723,25 @@
       p.x = svgRect.left + svgRect.width / 2;
       p.y = (top + bottom) / 2;
       return p.matrixTransform(matrix.inverse());
+    }
+
+    // Milieu de la carte affichée. Si la page défile et que ce point sort de
+    // l'écran, l'annonce reste entière au bord visible le plus proche.
+    function mapCenter(halfHeight) {
+      const middle = { x: viewX + baseW / zoom / 2, y: viewY + baseH / zoom / 2 };
+      const matrix = board.getScreenCTM();
+      if (!matrix) return middle;
+      const rect = board.getBoundingClientRect();
+      let top = rect.top, bottom = rect.bottom;
+      try {
+        const r = window.frameElement.getBoundingClientRect();
+        top = Math.max(top, -r.top);
+        bottom = Math.min(bottom, window.parent.innerHeight - r.top);
+      } catch (error) { /* page parente inaccessible : toute la carte */ }
+      const low = (top - matrix.f) / matrix.d + halfHeight;
+      const high = (bottom - matrix.f) / matrix.d - halfHeight;
+      if (low <= high) middle.y = clamp(middle.y, low, high);
+      return middle;
     }
 
     // Pendant l'annonce de phase, aucune action possible : un voile
@@ -1844,8 +1865,8 @@
         : { dark: "#3b0a0a", mid: "#991b1b", light: "#ef4444", icon: "⚔" };
       const uid = `ann${Math.floor(performance.now())}`;
       const layer = svgNode("g", { "pointer-events": "none", opacity: 0 });
-      const mid = visibleBoardCenter();
       const w = Math.min(baseW * 0.7, 760), h = Math.max(96, Math.min(baseH * 0.13, 130));
+      const mid = mapCenter(h * 0.85);
       const x = mid.x - w / 2, y = mid.y - h / 2;
       const serif = "Cinzel, 'Trajan Pro', Georgia, 'Times New Roman', serif";
 

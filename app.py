@@ -1,11 +1,13 @@
 import copy
 import heapq
+import itertools
 import json
 import math
 import time
 import uuid
 import streamlit as st
 import streamlit.components.v1 as components
+import astra
 from html import escape
 from pathlib import Path
 
@@ -586,7 +588,7 @@ AGE_REFERENCE = {
             ("Galerie d'enragés", "Bâtiment · 250 or · produit 2 unités"),
             ("Marais d'aspergeurs", "Bâtiment · 250 or · produit les Aspergeurs"),
             ("Aspergeur", "Unité · portée 3 · attaque à distance"),
-            ("Rampant", "Unité · se plante dans le sol (fin d'activation), puis tire en ligne : 4 PF sur la cible et les 2 cases derrière elle"),
+            ("Rampant", "Unité · attaque au corps à corps ; ou se plante dans le sol (fin d'activation), puis tire en ligne : 4 PF sur la cible et les 2 cases derrière elle"),
         ],
         3: [
             ("Incubateur", "Base · 500 or · 6 PF · collecte 300 or ou 3 mana"),
@@ -654,6 +656,8 @@ Prototype âge I : Déferlants contre Exilés.
 - Une unité invisible non détectée attaque sans subir de riposte.
 - Pile d'ouvriers (1 à 3 sur une case) : au corps à corps, ils se défendent ensemble avec leurs PF cumulés ; une attaque victorieuse les détruit tous d'un coup, l'attaquant perd ce total et prend la case.
 - La Catapulte et la Catapulte de l'enfer ne ripostent jamais (ni au corps à corps, ni aux tirs). Seul le Trébuchet tire automatiquement sur les unités qui traversent sa zone.
+- Catapulte de l'enfer : jamais de tir automatique. Elle passe 1 tour à s'établir avant de pouvoir tirer, puis 1 tour à redevenir mobile avant de pouvoir bouger.
+- Rampant : hors du sol, il attaque au corps à corps ; planté, il tire en ligne.
 - Bâtiment technique (Bassin de mutation, Marché, Forge) : seulement en J5 pour le joueur du haut, P12 pour celui du bas.
 - Vagabonds : 3 héros mobiles servent de bases ; ils bougent, produisent et attaquent pendant la production (attaque immédiate, sans riposte ; l'adversaire la voit au dévoilement). Détruire 3 héros fait gagner.
 - Les ennemis et les constructions bloquent le déplacement.
@@ -1955,7 +1959,7 @@ def attack_destinations(g, attackers):
     # Un tireur sélectionné seul : véritables cibles à portée.  
     if (  
         len(attackers) == 1  
-        and UNITS[attackers[0]["name"]]["range"] > 0  
+        and is_shooter(attackers[0])  
     ):  
         attacker = attackers[0]  
         result = {}  
@@ -2939,6 +2943,37 @@ def recruitment_gold_cost(view, owner, name, positions):
         for index, pos in enumerate(positions)  
     )  
 
+def pf_badge(g, owner, text):
+    """PF sur fond de la couleur de la faction (attaque comme défense)."""
+    fid = faction_id(g, owner)
+    background, ink = ("#f5f5f4", "#1c1917") if fid == VAGABONDS else (FX_FACTION_COLORS[fid], "#ffffff")
+    return (
+        f'<span style="background:{background};color:{ink};font-weight:800;'
+        f'padding:1px 8px;border-radius:8px;white-space:nowrap;">{escape(text)}</span>'
+    )
+
+
+def pf_duel_html(g, attacker_owner, power, defense, bonus_text=""):
+    """« Attaque N PF contre Défense N PF », chacun à la couleur de sa faction."""
+    return (
+        f"**Attaque** {pf_badge(g, attacker_owner, f'{float(power):g} PF{bonus_text}')} "
+        f"contre **Défense** {pf_badge(g, 1 - attacker_owner, f'{float(defense):g} PF')}"
+    )
+
+
+def report_is_actor(participant):
+    return str(participant.get("role", "")).startswith(("Attaquant", "Tireur", "Tir ", "Kamikaze"))
+
+
+def report_attacker(report):
+    """Siège de l'attaquant dans un bilan de combat."""
+    participants = report["participants"]
+    actor = next((p for p in participants if report_is_actor(p)), None)
+    if actor is not None:
+        return actor["owner"]
+    return 1 - participants[0]["owner"] if participants else 0
+
+
 def render_combat_report():
     report = st.session_state.get("ui_combat_report")
 
@@ -2953,16 +2988,16 @@ def render_combat_report():
     bonus = report.get("bonus", 0.0)
     bonus_text = f" + {bonus:g} PF de bonus" if bonus else ""
 
-    st.caption(
-        f"Attaque : {report['power']:g} PF{bonus_text} · "
-        f"Défense : {report['defense']:g} PF"
+    g = current_game()
+    attacker_owner = report_attacker(report)
+    st.markdown(
+        pf_duel_html(g, attacker_owner, report["power"], report["defense"], bonus_text),
+        unsafe_allow_html=True,
     )
     for participant in report["participants"]:
-        color = (
-            "#15803d"
-            if participant["owner"] == 0
-            else "#2563eb"
-        )
+        color = FX_FACTION_COLORS[faction_id(g, participant["owner"])]
+        # Les PF perdus portent la couleur de la faction qui les inflige.
+        source = 1 - attacker_owner if report_is_actor(participant) else attacker_owner
 
         name = escape(participant["name"])
         faction = escape(
@@ -2991,9 +3026,7 @@ def render_combat_report():
                     #{participant['id']} — {faction}
                 </strong><br>
                 {participant['before']:g} PF
-                → <strong style="color:{color}">
-                    −{participant['damage']:g} PF
-                </strong>
+                → {pf_badge(g, source, f"−{participant['damage']:g} PF")}
                 → {participant['after']:g} PF<br>
                 {outcome}
             </div>
@@ -3832,8 +3865,8 @@ def board_event(event, g, view):
     
         try:  
             if (  
-                len(attackers) == 1  
-                and UNITS[attackers[0]["name"]]["range"] > 0  
+                len(attackers) == 1
+                and is_shooter(attackers[0])
             ):  
                 ranged_attack_values(  
                     g, attackers[0], clicked  
@@ -3873,9 +3906,13 @@ def render_ranged_controls(g, attacker, target):
     except ValueError as exc:  
         st.warning(str(exc))  
   
-    else:  
-        st.info(  
-            f"Dégâts : {values['damage']:g} PF. "  
+    else:
+        st.markdown(
+            pf_duel_html(g, attacker["owner"], values["damage"], target["pf"]),
+            unsafe_allow_html=True,
+        )
+        st.info(
+            f"Dégâts : {values['damage']:g} PF. "
             f"La cible conservera {values['remaining']:g} PF. "  
             + ranged_riposte_text(g, attacker, target)    
         )  
@@ -5205,8 +5242,8 @@ def render_move_controls(g):
         )  
     if (  
         target is not None  
-        and len(attackers) == 1  
-        and UNITS[attackers[0]["name"]]["range"] > 0  
+        and len(attackers) == 1
+        and is_shooter(attackers[0])
         and not contact_melee(g, attackers[0], target)  
     ):  
         render_ranged_controls(g, attackers[0], target)    
@@ -5215,10 +5252,11 @@ def render_move_controls(g):
     if attackers and target is not None:  
         st.divider()  
         st.markdown(f"### Cible : {target['name']}")  
-        st.write(  
-            f"**{coord(target['pos'])} — "  
-            f"{target['pf']:g} PF de défense**"  
-        )  
+        st.markdown(
+            f"**{coord(target['pos'])}** — "
+            + pf_badge(g, target["owner"], f"{target['pf']:g} PF") + " de défense",
+            unsafe_allow_html=True,
+        )
   
         if st.button(  
             "Ajouter toutes les unités pouvant atteindre cette cible",  
@@ -5253,10 +5291,10 @@ def render_move_controls(g):
         else:  
             values = combat_values(checked, checked_target)  
   
-            st.write(  
-                f"**Attaque : {values['power']:g} PF** "  
-                f"contre **{values['defense']:g} PF**"  
-            )  
+            st.markdown(
+                pf_duel_html(g, owner, values["power"], values["defense"]),
+                unsafe_allow_html=True,
+            )
   
             occupier_id = None  
             losses = None  
@@ -6003,52 +6041,69 @@ def mage_spell_ready(g, mage):
     )  
   
   
-def paths(g, unit, allow_attack=False):  
-    start = tuple(unit["pos"])  
-    budget = remaining_actions(g, unit)  
-    
-    flying = is_flying(unit)  
-    
-    occupants = {tuple(e["pos"]): e for e in g["entities"]}  
-    costs = {start: 0}  
-    routes = {start: [start]}  
-    queue = [(0, start)]  
-  
-    while queue:  
-        cost, pos = heapq.heappop(queue)  
-        if cost != costs[pos]:  
-            continue  
-  
-        for nxt in neighbors(pos):  
-            occupant = occupants.get(nxt)  
-            enemy = occupant is not None and occupant["owner"] != unit["owner"]  
-  
-            # Terrain  
-            if not flying and terrain(g, nxt) in ("sea", "mountain"):  
-                if terrain(g, nxt) == "sea":  
-                    continue  
-                step = 2  
-            else:  
-                step = 1  
-  
-            if occupant is not None:  
-                if enemy:  
-                    if not allow_attack:  
-                        continue  
-                elif occupant["kind"] not in ("unit", "base", "building"):  
-                    continue  
-  
-            new_cost = cost + step  
-            if new_cost > budget or new_cost >= costs.get(nxt, math.inf):  
-                continue  
-  
-            costs[nxt] = new_cost  
-            routes[nxt] = routes[pos] + [nxt]  
-            if not enemy:  
-                heapq.heappush(queue, (new_cost, nxt))  
-  
-    return costs, routes  
-  
+_PATH_TABLES = {}
+
+
+def path_table(g):
+    """{case: [(voisine, coût au sol ou None en mer), …]} : la carte ne change
+    jamais pendant une partie, inutile de relire le terrain à chaque pas."""
+    cells = g["terrain"]
+    entry = _PATH_TABLES.get(id(cells))
+    if entry is None or entry[0] is not cells:
+        steps = {"sea": None, "mountain": 2}
+        table = {
+            pos: [(nxt, steps.get(cells.get(key(nxt), "plain"), 1)) for nxt in neighbors(pos)]
+            for pos in CELLS
+        }
+        if len(_PATH_TABLES) > 50:
+            _PATH_TABLES.clear()
+        entry = (cells, table)
+        _PATH_TABLES[id(cells)] = entry
+    return entry[1]
+
+
+def paths(g, unit, allow_attack=False):
+    start = tuple(unit["pos"])
+    budget = remaining_actions(g, unit)
+    owner = unit["owner"]
+    flying = is_flying(unit)
+    table = path_table(g)
+
+    occupants = {tuple(e["pos"]): e for e in g["entities"]}
+    costs = {start: 0}
+    routes = {start: [start]}
+    queue = [(0, start)]
+
+    while queue:
+        cost, pos = heapq.heappop(queue)
+        if cost != costs[pos]:
+            continue
+
+        for nxt, step in table[pos]:
+            if flying:
+                step = 1
+            elif step is None:
+                continue
+            new_cost = cost + step
+            if new_cost > budget or new_cost >= costs.get(nxt, math.inf):
+                continue
+
+            occupant = occupants.get(nxt)
+            enemy = occupant is not None and occupant["owner"] != owner
+            if occupant is not None:
+                if enemy:
+                    if not allow_attack:
+                        continue
+                elif occupant["kind"] not in ("unit", "base", "building"):
+                    continue
+
+            costs[nxt] = new_cost
+            routes[nxt] = routes[pos] + [nxt]
+            if not enemy:
+                heapq.heappush(queue, (new_cost, nxt))
+
+    return costs, routes
+
 def prepare_attack(g, attacker_ids, target_id):  
     require_phase(g, "move")  
     if g["curtain"]:  
@@ -6675,7 +6730,7 @@ def attack_map_preview(g, attackers):
     # Groupes et corps à corps : conserver leur fonctionnement.  
     if (  
         len(attackers) != 1  
-        or UNITS[attackers[0]["name"]]["range"] <= 0  
+        or not is_shooter(attackers[0])  
     ):  
         targets = attack_destinations(g, attackers)  
   
@@ -7308,7 +7363,7 @@ def ranged_attack_values(g, attacker, target):
         raise ValueError("Le Décimant n'attaque pas : utilise ses sorts.")
     if attacker["name"] == RAMPANT and not attacker.get("planted"):
         raise ValueError(
-            "Le Rampant doit d'abord se planter dans le sol pour attaquer."
+            "Le Rampant doit d'abord se planter dans le sol pour tirer."
         )
     if not visible_to_player(g, target, attacker["owner"]):
         raise ValueError("Cette cible est invisible.")
@@ -7339,9 +7394,10 @@ def prepare_attack(g, attacker_ids, target_id):
             )
         if piece["name"] == KAMIKAZE and len(attacker_ids) > 1:
             raise ValueError("Un Kamikaze attaque seul.")
-        if piece["name"] == RAMPANT and not piece.get("planted"):
+        if piece["name"] == RAMPANT and piece.get("planted"):
             raise ValueError(
-                "Le Rampant doit d'abord se planter dans le sol pour attaquer."
+                "Rampant planté : il tire en ligne. Sors-le du sol pour "
+                "attaquer au corps à corps."
             )
 
     target = entity(g, target_id)
@@ -7960,9 +8016,9 @@ def render_rampant_controls(g, unit, prefix):
             perform(game_action, unplant_rampant, unit["id"])
     else:
         st.info(
-            "🌱 Le Rampant doit être planté pour attaquer. Planté, il ne "
-            "peut plus se déplacer mais devient invisible. Il peut se "
-            "planter et tirer dans le même tour."
+            "⚔️ Hors du sol, le Rampant se déplace et attaque au corps à "
+            "corps. 🌱 Planté, il ne bouge plus mais devient invisible et "
+            "tire en ligne à partir de sa prochaine activation."
         )
         if st.button(
             "🌱 Se planter dans le sol",
@@ -8002,7 +8058,7 @@ def render_kamikaze_controls(g, unit, target, prefix):
 
 def render_zone_preview(g, attackers, target, prefix):
     """Aperçu des dégâts de zone et choix de la 2ᵉ case."""
-    if len(attackers) == 1 and UNITS[attackers[0]["name"]]["range"] > 0:
+    if len(attackers) == 1 and is_shooter(attackers[0]):
         # Un tireur seul : aperçu géré avec son tir.
         return
 
@@ -8306,7 +8362,7 @@ AGE_REFERENCE["Derniers nés"] = {
         ("Forteresse", "Amélioration de ville · 300 or · 6 PF · produit 3 ouvriers (150 or)"),
         ("Réserve naturelle", "Bâtiment · 500 or + 1 mana · 4 PF · ×3"),
         ("Griffon", "600 or + 2 mana · volant · 10 PF · tir à 3 cases sur 2 cases"),
-        ("Catapulte de l'enfer", "550 or + 2 mana · 6 PF · tir à 3-5 cases"),
+        ("Catapulte de l'enfer", "550 or + 2 mana · 6 PF · tir à 3-5 cases une fois établie (1 tour)"),
         ("Roi Théobald", "1000 or + 5 mana · 8 PF · invisible · piétinement âges I et II"),
         ("Invisibilité griffons", "600 or + 4 mana"),
         ("Pierres enflammées", "600 or + 3 mana · +2 PF aux catapultes"),
@@ -9039,6 +9095,7 @@ def boarding_candidates(g, airship):
         and e["kind"] == "unit"
         and e["name"] not in (AIRSHIP, WORKER)
         and not e["wait"]
+        and not e.get("established")
         and distance(tuple(e["pos"]), tuple(airship["pos"])) == 1
     ]
 
@@ -9938,9 +9995,9 @@ def contact_melee(g, attacker, target):
     name = attacker["name"]
     return (
         distance(tuple(attacker["pos"]), tuple(target["pos"])) == 1
-        and UNITS.get(name, {}).get("range", 0) > 0
+        and is_shooter(attacker)
         # Unités sans combat rapproché : leurs règles de tir restent inchangées.
-        and name not in (STONE_GOLEM, DECIMANT) and name not in MAGES
+        and name not in (STONE_GOLEM, DECIMANT, RAMPANT) and name not in MAGES
         and name not in SIEGE_RANGES
         and name not in NO_ATTACK_UNITS
     )
@@ -10755,12 +10812,12 @@ def remaining_actions(g, unit):
         bonus += 1
     if g["players"][unit["owner"]].get("motivation_turn") == g["turn"]:
         bonus += 1
-    if not bonus:
+    penalty = 2 if unit.get("slow_until_turn", -1) >= g["turn"] else 0
+    if not bonus and not penalty:
         return _lw_vag_previous_remaining_actions(g, unit)
-    # Le bonus s'ajoute au budget AVANT de retirer ce qui a été dépensé
-    # (sinon il restait toujours 1 déplacement : déplacements infinis).
+    # Les modificateurs s'appliquent au budget avant les points déjà dépensés.
     fresh = dict(unit, movement_spent=0, movement_spent_turn=None)
-    budget = _lw_vag_previous_remaining_actions(g, fresh) + bonus
+    budget = _lw_vag_previous_remaining_actions(g, fresh) + bonus - penalty
     return max(0, budget - movement_spent(g, unit))
 
 
@@ -11961,7 +12018,7 @@ UPGRADES[TIGER_PACK]["effect"] = (
 def ranged_riposte(g, attacker, target):
     if hidden_from(g, attacker, target["owner"]):
         return 0.0
-    reach = UNITS.get(target["name"], {}).get("range", 0) if target["kind"] == "unit" else 0
+    reach = UNITS.get(target["name"], {}).get("range", 0) if target["kind"] == "unit" and is_shooter(target) else 0
     if reach <= 0 or distance(tuple(attacker["pos"]), tuple(target["pos"])) > reach:
         return 0.0
     return min(float(attacker["pf"]), float(target["pf"]))
@@ -11982,6 +12039,9 @@ def ranged_riposte_text(g, attacker, target):
 #     de l'ennemi détruit, même au corps à corps.
 
 def is_shooter(unit):
+    # Le Rampant ne tire que planté ; hors du sol, il combat au corps à corps.
+    if unit.get("name") == RAMPANT and not unit.get("planted"):
+        return False
     return UNITS.get(unit.get("name"), {}).get("range", 0) > 0
 
 
@@ -12719,6 +12779,7 @@ def render_move_controls(g):
 
 # ============================================================
 # RAMPANT : planté dans le sol, il tire à distance mais jamais en l'air.
+# Hors du sol, il attaque au corps à corps (voir is_shooter).
 # ============================================================
 
 _lw_rampant_previous_ranged_values = ranged_attack_values
@@ -13023,6 +13084,10 @@ def game_action(bundle, fn, *args):
             "Assaut du Nain : attaque avec les unités à ses côtés, "
             "ou termine l'assaut."
         )
+    if name == "pass_turn":
+        # Passer termine aussi l'assaut : sinon la main ne changerait jamais.
+        g.pop("dwarf_rally", None)
+        return _lw_rally_previous_game_action(bundle, fn, *args)
     # L'unité qui attaque quitte l'assaut avant le combat.
     rally["ids"] = [i for i in rally["ids"] if i not in attackers]
     _lw_rally_previous_game_action(bundle, fn, *args)
@@ -13051,7 +13116,7 @@ AGE_REFERENCE["Exilés"][3] = [
 
 # ============================================================
 # TRÉBUCHET (amélioration « Trébuchet » des Derniers nés)
-# - Une Catapulte ou une Catapulte de l'enfer se transforme en Trébuchet
+# - Une Catapulte (pas la Catapulte de l'enfer) se transforme en Trébuchet
 #   en 1 tour ; le Trébuchet est immobile. Il redevient sa catapulte
 #   d'origine en 1 tour pour pouvoir se déplacer à nouveau.
 # - Tir automatique : dès qu'une unité ennemie passe dans son rayon
@@ -13061,7 +13126,7 @@ AGE_REFERENCE["Exilés"][3] = [
 
 TREBUCHET_AUTO_DAMAGE = 4.0
 TREBUCHET_AUTO_SIDE = 2.0
-TRANSFORMABLE_SIEGE = (CATAPULT, HELL_CATAPULT)
+TRANSFORMABLE_SIEGE = (CATAPULT,)
 
 
 def transform_siege(g, unit_id):
@@ -13103,6 +13168,8 @@ def trebuchet_auto_fire(g, mover, route):
             return
         if treb["wait"] or treb.get("auto_fired_turn") == g["turn"]:
             continue
+        if treb.get("siege_origin") == HELL_CATAPULT:
+            continue  # anciennes parties : plus de tir automatique pour elle
         if g["turn"] < treb.get("siege_ready_turn", 0):
             continue  # en rechargement après un tir (manuel ou automatique)
         if not visible_to_player(g, mover, treb["owner"]):
@@ -13161,10 +13228,9 @@ _lw_treb_previous_render_siege_controls = render_siege_controls
 
 def render_siege_controls(g, unit, prefix):
     _lw_treb_previous_render_siege_controls(g, unit, prefix)
-    if unit["name"] == HELL_CATAPULT and owns_upgrade(g, unit["owner"], "Trébuchet") and can_move(g, unit):
-        if st.button("🏗️ Devenir Trébuchet (1 tour, immobile, tir automatique)", key=f"{prefix}_transform_{unit['id']}"):
-            perform(game_action, transform_siege, unit["id"])
-    if unit["name"] == TREBUCHET:
+    if unit["name"] == HELL_CATAPULT:
+        render_hell_catapult_state(g, unit, prefix)
+    if unit["name"] == TREBUCHET and unit.get("siege_origin") != HELL_CATAPULT:
         st.caption(
             f"Tir automatique : toute unité ennemie qui passe à 4-5 cases subit "
             f"{TREBUCHET_AUTO_DAMAGE:g} PF ({TREBUCHET_AUTO_SIDE:g} PF à gauche et à droite), "
@@ -13173,7 +13239,7 @@ def render_siege_controls(g, unit, prefix):
 
 
 UPGRADES["Trébuchet"]["effect"] = (
-    "Une Catapulte ou une Catapulte de l'enfer devient Trébuchet en 1 tour : immobile, "
+    "Une Catapulte devient Trébuchet en 1 tour : immobile, "
     "il tire automatiquement (4 PF, 2 PF sur les côtés) sur toute unité ennemie qui "
     "passe à 4-5 cases. Redevient catapulte en 1 tour pour se déplacer."
 )
@@ -14470,7 +14536,8 @@ AI_LEVELS = {
 AI_LEVEL_TEXT = {
     "debutant": "Débutant : joue simplement mais jamais au hasard, dépense au moins 75 % de ses ressources.",
     "intermediaire": "Intermédiaire : dépense au moins 90 %, voit venir tes attaques, se défend et attaque bien.",
-    "expert": "Expert : dépense tout (sauf pour changer d'âge), anticipe sur 2 tours et attaque sans relâche.",
+    "expert": "Expert : dépense tout (sauf pour changer d'âge), prévoit tes ripostes, attaque sans relâche "
+              "et retient les leçons de vos parties précédentes.",
     "sanguinaire": "Destructeur sanguinaire : joue comme l'Expert mais ne pense qu'à détruire. "
                    "Il fonce sur tes bases, accepte de sacrifier ses unités et frappe à chaque occasion.",
 }
@@ -14540,12 +14607,15 @@ def ai_params(level):
 # Copies rapides et essais d'actions
 # ------------------------------------------------------------
 
+AI_ATOMS = frozenset((int, float, str, bool, type(None)))
+
+
 def ai_copy(value):
     kind = type(value)
     if kind is dict:
-        return {k: ai_copy(v) for k, v in value.items()}
+        return {k: v if type(v) in AI_ATOMS else ai_copy(v) for k, v in value.items()}
     if kind is list:
-        return [ai_copy(v) for v in value]
+        return [v if type(v) in AI_ATOMS else ai_copy(v) for v in value]
     if kind is tuple:
         return tuple(ai_copy(v) for v in value)
     if kind is set:
@@ -14819,7 +14889,7 @@ def ai_active_units(g, me):
 def ai_melee_args(g, ids, target_id):
     attackers, target, _ = prepare_attack(g, ids, target_id)
     values = combat_values(attackers, target)
-    melee = [a for a in attackers if UNITS.get(a["name"], {}).get("range", 0) <= 0]
+    melee = [a for a in attackers if not is_shooter(a)]
     occupier = max(melee or attackers, key=lambda a: a["pf"])["id"]
     if not values.get("winnable"):
         return occupier, None
@@ -14856,14 +14926,14 @@ def ai_attack_candidates(g, side, groups, near=None):
                 continue
             if unit["name"] in MAGES or unit["name"] == "Décimant":
                 continue
-            if UNITS.get(unit["name"], {}).get("range", 0) > 0:
+            if is_shooter(unit):
                 candidates.append((ranged_attack, (unit["id"], target["id"]), target))
             reach.setdefault(target["id"], (target, []))[1].append(unit)
             candidates.append(("melee", ([unit["id"]], target["id"]), target))
     if groups:
         for target, group in reach.values():
             fighters = sorted(
-                (u for u in group if UNITS.get(u["name"], {}).get("range", 0) <= 0),
+                (u for u in group if not is_shooter(u)),
                 key=lambda u: (-u["pf"], u["id"]),
             )
             for size in (2, 3):
@@ -15064,7 +15134,8 @@ def ai_move_step(bundle, me, level):
 
     # Rien d'utile : terminer l'activation de l'unité en cours, sinon passer.
     moving = g.get("moving_unit_id")
-    for fn, args in (((finish_unit_activation, (moving,)),) if moving is not None else ()) + ((pass_turn, ()),):
+    ending = tuple((fn, args) for fn, args, _ in ai_special_candidates(g))
+    for fn, args in ending + (((finish_unit_activation, (moving,)),) if moving is not None else ()) + ((pass_turn, ()),):
         after = ai_simulate(g, fn, *args)
         if after is not None:
             bundle["game"] = ai_restore_log(g, after)
@@ -16220,6 +16291,9 @@ def ai_autoplay():
     tick(g)
     if g["winner"] is not None or g["active"] != config["seat"]:
         return
+    if config.get("level") == "astra":
+        astra_autoplay(bundle, config)
+        return
 
     candidate = copy.deepcopy(bundle)
     start = len(candidate["game"]["log"])
@@ -16303,6 +16377,16 @@ def render_home():
             format_func=AI_LEVELS.get, key="ai_home_level",
         )
         st.caption(AI_LEVEL_TEXT[level])
+        if level == "astra":
+            st.warning(
+                "Astra utilise votre service Azure : les données de partie visibles "
+                "par sa faction sont envoyées au service et les appels peuvent être "
+                "facturés. Aucun plafond en dollars n'est appliqué par le jeu."
+            )
+            st.caption(
+                "Configure les variables d'environnement LAST_WAR_AZURE_ENDPOINT, "
+                "LAST_WAR_AZURE_DEPLOYMENT et connecte-toi avec az login avant de lancer le serveur."
+            )
         first_col, mode_col = st.columns(2)
         with first_col:
             human_first = st.radio(
@@ -16318,9 +16402,12 @@ def render_home():
         if mode == "time":
             minutes = st.number_input("Durée en minutes", 5, 180, 60, 1, key="ai_home_minutes")
         same = mine == theirs
+        unsupported = level == "astra" and (mine != DEFERLANTS or theirs != EXILES)
         if same:
             st.error("Choisis deux factions différentes.")
-        if st.button("⚔️ Lancer la partie contre l'IA", type="primary", disabled=same, key="ai_home_start"):
+        if unsupported:
+            st.info("Astra est actuellement limité aux Exilés contre les Déferlants.")
+        if st.button("⚔️ Lancer la partie contre l'IA", type="primary", disabled=same or unsupported, key="ai_home_start"):
             # L'IA joue en haut du plateau (siège 0), toi en bas (siège 1).
             bundle = new_bundle(1 if human_first else 0, 0, int(minutes), mode, (theirs, mine))
             bundle["ai"] = {"seat": 0, "level": level}
@@ -16340,7 +16427,7 @@ def melee_cannot_reach(attacker, target):
     return (
         target.get("kind") == "unit"
         and is_flying(target)
-        and UNITS.get(attacker.get("name"), {}).get("range", 0) <= 0
+        and not is_shooter(attacker)
         and not is_flying(attacker)
     )
 
@@ -16365,7 +16452,7 @@ _lw_fly_previous_attack_map_preview = attack_map_preview
 
 def attack_map_preview(g, attackers):
     zone, targets = _lw_fly_previous_attack_map_preview(g, attackers)
-    walkers = [a for a in attackers if UNITS.get(a["name"], {}).get("range", 0) <= 0 and not is_flying(a)]
+    walkers = [a for a in attackers if not is_shooter(a) and not is_flying(a)]
     if walkers and targets:
         # Pas de case rouge sur une unité volante pour le corps à corps.
         targets = {
@@ -17573,6 +17660,19 @@ def fx_owner_name(bundle, g, owner):
     return f"{pseudo} · {faction}" if pseudo else faction
 
 
+def fx_hit_source(entry, hit):
+    """Siège qui inflige ces PF : l'attaquant, ou le défenseur en riposte."""
+    owner = entry.get("owner")
+    if owner not in (0, 1):
+        return owner
+    if hit.get("owner") != owner:
+        return owner
+    # Un déplacement ne blesse que par le tir automatique de l'adversaire.
+    if entry.get("kind") == "move" or hit.get("attacker") or hit.get("id") in (entry.get("actor_ids") or []):
+        return 1 - owner if hit.get("damage") else owner
+    return owner  # dégâts de zone sur ses propres pièces, soins
+
+
 def fx_board_payload(bundle, g, viewer, recent):
     events = []
     for number, e in enumerate(recent, 1):
@@ -17581,7 +17681,11 @@ def fx_board_payload(bundle, g, viewer, recent):
             "owner": e.get("owner"), "mine": e.get("owner") == viewer,
             "faction": faction_id(g, e["owner"]) if e.get("owner") in (0, 1) else None,
             "shots": e.get("shots", []), "moves": e.get("moves", []),
-            "hits": e.get("hits", []), "spawns": e.get("spawns", []),
+            "hits": [
+                {**hit, "by": faction_id(g, fx_hit_source(e, hit))} if e.get("owner") in (0, 1) else hit
+                for hit in e.get("hits", [])
+            ],
+            "zone": e.get("zone"), "spawns": e.get("spawns", []),
             "auras": e.get("auras", []), "text": e.get("text", ""),
             "dealt": e.get("dealt"), "target_id": e.get("target_id"),
             "round": e.get("round"), "phase": e.get("phase"),
@@ -17633,17 +17737,32 @@ def fx_deaths(g, recent=None):
             deaths.append({"pos": hit["pos"], "seq": e["seq"], "name": hit["name"], "killer": killer})
     return deaths
 
-def fx_color_pf(text, css):
-    """Met en couleur les « −N PF », « +N PF » et « détruit » d'un texte."""
-    tokens = {
-        t for t in text.replace("(", " ").replace(")", " ").split()
-        if t.startswith("−") or (t.startswith("+") and t[1:2].isdigit())
-    }
-    for token in sorted(tokens, key=len, reverse=True):
-        # PF regagnés (sorts de soutien) : toujours en vert.
-        token_css = "lw-j-gain" if token.startswith("+") else css
-        text = text.replace(token, f'<b class="{token_css}">{token}</b>')
-    return text.replace("détruit", f'<b class="{css}">détruit</b>')
+def fx_color_hits(g, entry):
+    """Texte d'une ligne du journal, chaque PF à la couleur de la faction qui
+    l'inflige (attaque comme riposte) ou qui soigne."""
+    text = escape(entry.get("text") or "")
+    if entry.get("owner") not in (0, 1):
+        return text
+    own = [h for h in entry.get("hits") or [] if h.get("owner") == entry["owner"]]
+    # Même ordre que fx_result_text : ennemis, soins et états, puis pertes.
+    ordered = (
+        [h for h in entry.get("hits") or [] if h.get("owner") != entry["owner"]]
+        + [h for h in own if not h.get("damage")] + [h for h in own if h.get("damage")]
+    )
+    cursor = 0
+    for hit in ordered:
+        plain = escape(fx_hit_text(hit))
+        start = text.find(plain, cursor)
+        if start < 0:
+            continue
+        color = FX_FACTION_COLORS.get(faction_id(g, fx_hit_source(entry, hit)), "#6b7280")
+        colored = _re.sub(
+            r"[−+][\d,]+ PF|détruit",
+            lambda m: f'<b style="color:{color}">{m.group(0)}</b>', plain,
+        )
+        text = text[:start] + colored + text[start + len(plain):]
+        cursor = start + len(colored)
+    return text
 
 
 def render_journal(bundle, g, viewer, recent):
@@ -17660,12 +17779,7 @@ def render_journal(bundle, g, viewer, recent):
             f'<span class="lw-j-num" style="background:{color}">{number}</span>'
             if number is not None else '<span class="lw-j-num lw-j-old"></span>'
         )
-        # En rouge : ce que l'attaquant inflige ; en orange : ce que le défenseur
-        # lui inflige en riposte (après « pertes : »).
-        dealt, _, taken = e.get("text", "").partition(" · pertes : ")
-        text = fx_color_pf(escape(dealt), "lw-j-loss")
-        if taken:
-            text += " · pertes : " + fx_color_pf(escape(taken), "lw-j-riposte")
+        text = fx_color_hits(g, e)
         return (
             f'<div class="lw-j-line{" lw-j-fresh" if fresh else ""}" style="border-left-color:{color}">'
             f'{badge}<span class="lw-j-turn">T{escape(str(e.get("turn", "")))}</span>'
@@ -17692,9 +17806,6 @@ def render_journal(bundle, g, viewer, recent):
     .lw-j-who { flex: 0 0 auto; font-weight: 800; font-size: 12.5px; }
     .lw-j-icon { flex: 0 0 auto; }
     .lw-j-text { flex: 1 1 auto; }
-    .lw-j-loss { color: #dc2626; }
-    .lw-j-gain { color: #15803d; }
-    .lw-j-riposte { color: #ea580c; }
     .lw-j-new { flex: 0 0 auto; background: #ea580c; color: #fff; font-size: 10px; font-weight: 800;
                 padding: 1px 6px; border-radius: 8px; align-self: center; }
     .lw-j-empty { color: #78716c; font-size: 13px; }
@@ -17703,9 +17814,6 @@ def render_journal(bundle, g, viewer, recent):
       .lw-journal h4 { color: #f5f5f4; }
       .lw-j-line { background: #292524; color: #f5f5f4; }
       .lw-j-fresh { background: #431407; box-shadow: inset 0 0 0 1px #9a3412; }
-      .lw-j-loss { color: #f87171; }
-      .lw-j-gain { color: #4ade80; }
-      .lw-j-riposte { color: #fb923c; }
     }
     </style>
     """
@@ -17971,23 +18079,6 @@ def render_victory_screen(g):
 
 
 # ============================================================
-# RAMPANT : JAMAIS DE CORPS À CORPS
-# Il n'attaque que par son tir en ligne, une fois planté.
-# ============================================================
-
-_lw_ramp_previous_prepare_attack = prepare_attack
-
-
-def prepare_attack(g, attacker_ids, target_id):
-    for eid in attacker_ids:
-        if entity(g, eid)["name"] == RAMPANT:
-            raise ValueError(
-                "Le Rampant n'attaque pas au corps à corps : planté, il tire en ligne."
-            )
-    return _lw_ramp_previous_prepare_attack(g, attacker_ids, target_id)
-
-
-# ============================================================
 # UNITÉS DE CORPS À CORPS : PAS DE RIPOSTE CONTRE UN TIR
 # Une unité sans tir (Ravageur, Silencieux, Déferlant…) ne riposte pas
 # quand un tireur la vise à distance. En revanche, un tireur qui attaque
@@ -17995,7 +18086,7 @@ def prepare_attack(g, attacker_ids, target_id):
 # ============================================================
 
 def melee_only(piece):
-    return piece.get("kind") == "unit" and UNITS.get(piece.get("name"), {}).get("range", 0) <= 0
+    return piece.get("kind") == "unit" and not is_shooter(piece)
 
 
 def shoots_from_afar(attacker, target):
@@ -18005,7 +18096,7 @@ def shoots_from_afar(attacker, target):
     name = attacker.get("name")
     if not is_shooter(attacker):
         return False
-    if name in (STONE_GOLEM, DECIMANT) or name in MAGES or name in SIEGE_RANGES or name in NO_ATTACK_UNITS:
+    if name in (STONE_GOLEM, DECIMANT, RAMPANT) or name in MAGES or name in SIEGE_RANGES or name in NO_ATTACK_UNITS:
         return True
     try:
         return distance(tuple(attacker["pos"]), tuple(target["pos"])) > 1
@@ -18381,9 +18472,10 @@ UNIT_BONUS = {
     "Kamikaze": ["💥 Explose sur sa cible : 2 PF sur la cible, 1 PF à gauche et à droite (alliés compris).",
                  "Il disparaît en explosant."],
     "Aspergeur": ["Tir à distance.", "Peut muter en Rampant (amélioration Rampants)."],
-    "Rampant": ["Se plante dans le sol (fin d'activation) : invisible, sauf détecteur à portée.",
+    "Rampant": ["Hors du sol : attaque au corps à corps comme les autres unités.",
+                "Se plante dans le sol (fin d'activation) : invisible, sauf détecteur à portée.",
                 "Planté, il tire en ligne : 4 PF sur la cible et les 2 cases derrière elle.",
-                "N'attaque jamais au corps à corps ; ne vise pas les unités volantes."],
+                "N'atteint jamais les unités volantes."],
     "Enragé": ["Frappe la cible et ses 2 voisines (3 PF chacune), alliés compris !"],
     "Costaud": ["N'attaque que les bâtiments et les bases."],
     "Molosse": ["Frappe aussi une 2e case au contact de la cible.",
@@ -18400,7 +18492,7 @@ UNIT_BONUS = {
     "Réveil des morts": ["Recrutés par 4."],
     "Gobelin": ["Vole la récolte d'une case ennemie, puis la dépose près d'une de tes bases."],
     "Mage des montagnes": ["2 sorts, un tous les 2 tours :",
-                           "🐌 Ralentissement : −50 % de déplacement à 3 unités ennemies.",
+                           "🐌 Ralentissement : −2 déplacements à 3 unités ennemies.",
                            "💥 Sort de dégâts : −2 PF à 2 unités ennemies."],
     "Aramil": ["Garde les 2 sorts du Mage.",
                "🔥 Incendie 2 bâtiments ennemis à portée.",
@@ -18434,6 +18526,7 @@ UNIT_BONUS = {
                   "Redevient Catapulte en 1 tour pour se déplacer.",
                   "Ne subit jamais de riposte."],
     "Catapulte de l'enfer": ["Arme de siège : tir à 3-5 cases, 6 PF sur la cible et la case de derrière.",
+                             "1 tour pour s'établir avant de tirer, 1 tour pour redevenir mobile ; jamais de tir automatique.",
                              "Ne vise pas les unités volantes.",
                              "Ne riposte jamais et ne subit jamais de riposte."],
     "Dirigeable": ["Volant ; transporte jusqu'à 3 unités.", "N'attaque pas ; détecte les unités invisibles.",
@@ -18471,6 +18564,8 @@ def piece_range_text(name):
     reach = UNITS.get(name, {}).get("range", 0)
     if name in MAGES or name == DECIMANT:
         return f"Sorts à {reach} cases (pas de tir normal)"
+    if name == RAMPANT:
+        return "Corps à corps ; planté : tir en ligne à 3 cases"
     if name in NO_ATTACK_UNITS:
         return "N'attaque pas" + (f" (sorts à {reach} cases)" if reach else "")
     return f"Tir à distance : {reach} case{'s' if reach > 1 else ''}" if reach > 0 else "Corps à corps"
@@ -18680,6 +18775,12 @@ def render_sidebar(bundle):
     online = bool(st.query_params.get("room"))
     with st.sidebar:
         st.markdown(SIDEBAR_CSS, unsafe_allow_html=True)
+        config = ai_config(bundle)
+        if config is not None and config.get("level") == "astra" and st.session_state.get("astra_error"):
+            st.error(st.session_state.astra_error)
+            if st.button("Réessayer le tour d'Astra", key="astra_retry"):
+                st.session_state.astra_error = None
+                st.rerun()
 
         # 1. Informations générales : désormais au-dessus du plateau.
 
@@ -19874,6 +19975,18 @@ def ai_production(draft, me, level):
 AI_RAMPANT_RANGE = 3
 
 
+def ai_rampant_can_win(g, unit):
+    """Un corps à corps que ce Rampant gagne et auquel il survit."""
+    try:
+        targets = attack_map_preview(g, [unit])[1]
+    except AI_ERRORS:
+        return False
+    return any(
+        data.get("winnable") and float(entity(g, data["target_id"])["pf"]) < float(unit["pf"])
+        for data in targets.values()
+    )
+
+
 def ai_rampant_step(bundle, me):
     """Rampant non planté à portée d'un ennemi : il se plante (invisible, il
     tirera à sa prochaine activation). Planté sans ennemi en vue : il ressort
@@ -19889,6 +20002,8 @@ def ai_rampant_step(bundle, me):
         if unit["owner"] != me or unit["name"] != RAMPANT or not can_move(g, unit):
             continue
         gap = min(distance(tuple(unit["pos"]), p) for p in enemies)
+        if not unit.get("planted") and ai_rampant_can_win(g, unit):
+            continue  # un corps à corps gagnant vaut mieux que se planter
         if not unit.get("planted") and gap <= AI_RAMPANT_RANGE:
             fn = plant_rampant
         elif unit.get("planted") and gap > AI_RAMPANT_RANGE + 4:
@@ -20539,9 +20654,6 @@ section[data-testid="stSidebar"] .st-key-lw_side_enemy { padding: 18px 16px !imp
 .stApp .lw-j-old { background: transparent !important; }
 .stApp .lw-j-fresh { background: rgba(255, 214, 140, 0.55) !important; box-shadow: inset 0 0 0 1px #b7791f !important; }
 .stApp .lw-j-turn { color: #6b5232 !important; }
-.stApp .lw-j-loss { color: #a31515 !important; }
-.stApp .lw-j-gain { color: #1f6b1f !important; }
-.stApp .lw-j-riposte { color: #b45309 !important; }
 </style>
 """
 MEDIEVAL_CSS = (
@@ -21819,6 +21931,1198 @@ def ai_unit_score(g, me, name, P, want_mana, boosted):
         if plan is None or ai_plan_unit_weight(g, me, plan, name) < 2.0:
             score *= 0.25
     return score
+
+
+# ============================================================
+# IA TACTIQUE (Expert et Destructeur sanguinaire)
+# Le moteur commun ne voyait que les attaques possibles depuis la case
+# actuelle : jamais « avancer puis tirer », ni pour lui, ni dans les coups
+# qu'il prévoyait du joueur. Ce moteur le remplace pour ces deux niveaux :
+#   - toutes les frappes d'une activation (corps à corps, groupes, tirs,
+#     déplacement suivi d'un tir) pour l'IA et pour son adversaire ;
+#   - un tri sans simulation, puis seules les meilleures sont jouées sur
+#     une copie, sans calculer les animations (bien plus de coups étudiés) ;
+#   - des ripostes prévues sur tout le plateau, pas seulement autour du coup ;
+#   - des portées de menace exactes et des bases surveillées.
+# ============================================================
+
+AI_TACTIC_LEVELS = {"expert", "sanguinaire"}
+AI_TACTIC_DISABLED = set()   # sièges joués sans ce moteur (tournois de comparaison)
+AI_TACTIC = {
+    "budget": 3.0,          # secondes de réflexion par activation
+    "sims": 16,             # frappes simulées par activation
+    "top": 12,              # coups dont les ripostes sont étudiées
+    "plies": 3,             # riposte, réponse, nouvelle riposte
+    "reply_sims": 3,        # frappes simulées par riposte
+    "weight": 0.9,          # poids des ripostes prévues
+    "danger": 0.35,         # part de la valeur d'une unité exposée
+    "base_threat": 500.0,   # par base alliée à portée d'une unité ennemie
+}
+
+
+def ai_tactic_simulate(g, steps):
+    """Suite d'actions sur une copie, sans les effets visuels ; None si refusée."""
+    bundle = {"game": ai_clone(g), "draft": None, "committed": None}
+    try:
+        for fn, args in steps:
+            _lw_zone_previous_game_action(bundle, fn, *args)
+        check_victory(bundle["game"])
+    except AI_ERRORS:
+        return None
+    return bundle["game"]
+
+
+def ai_strike_reach(unit):
+    """(portée minimale, portée maximale) du tir d'une unité, hors montagne."""
+    name = unit["name"]
+    if name in SIEGE_RANGES:
+        return SIEGE_RANGES[name]
+    if name == STONE_GOLEM:
+        return 3, 4
+    if not is_shooter(unit):
+        return 1, 0
+    return 1, UNITS.get(name, {}).get("range", 0)
+
+
+def ai_threat_radius(g, unit):
+    """Distance à laquelle cette unité peut frapper en un tour."""
+    if unit["name"] == HELL_CATAPULT and not unit.get("established"):
+        return 0  # elle doit d'abord s'établir
+    move = UNITS.get(unit["name"], {}).get("move", 0)
+    if unit["name"] == "Déferlant" and owns_upgrade(g, unit["owner"], "2 pattes en plus"):
+        move += 1
+    if unit["name"] in IMMOBILE_UNITS or unit.get("planted") or unit.get("established"):
+        move = 0
+    reach = ai_strike_reach(unit)[1]
+    # Un tir demande de garder 1 action ; le corps à corps prend la case visée.
+    return max(move, max(0, move - 1) + reach) if reach else move
+
+
+def ai_strike_value(g, target, P):
+    value = ai_piece_value(g, target)
+    if target["kind"] == "base":
+        value += P["base_bonus"]
+        if g["players"][1 - target["owner"]].get("bases", 0) >= 2:
+            value += 1e6
+    return value
+
+
+def ai_melee_estimate(g, attackers, target, P):
+    global _LW_COMBAT_GAME
+    _LW_COMBAT_GAME = g
+    values = combat_values(attackers, target)
+    worth = ai_strike_value(g, target, P)
+    mine = sum(ai_unit_value(a) for a in attackers)
+    power = max(0.5, float(values["power"]))
+    if values.get("winnable"):
+        return worth - mine * min(1.0, float(values.get("losses", 0.0)) / power)
+    dent = 0.6 * worth * min(1.0, power / max(0.5, float(values["defense"])))
+    return dent - (0.0 if values.get("hidden") else mine)
+
+
+def ai_shot_estimate(g, shooter, target, P):
+    values = ranged_attack_values(g, shooter, target)
+    pf = max(0.5, float(target["pf"]))
+    damage = min(pf, float(values["damage"]))
+    worth = ai_strike_value(g, target, P)
+    gain = worth if damage >= pf else 0.6 * worth * damage / pf
+    riposte = float(ranged_riposte(g, shooter, target))
+    return gain - ai_unit_value(shooter) * min(1.0, riposte / max(0.5, float(shooter["pf"])))
+
+
+def ai_strikes(g, side, P, ctx=None):
+    """Frappes possibles de « side », triées : (estimation, étapes).
+    « ctx » (siège de l'IA) choisit la case de tir la mieux placée ;
+    sans lui, le tireur garde ses distances."""
+    enemies = [e for e in g["entities"] if e["owner"] != side and visible_to_player(g, e, side)]
+    if not enemies:
+        return []
+    occupied = {tuple(e["pos"]) for e in g["entities"]}
+    strikes, melee = [], {}
+    for unit in ai_active_units(g, side):
+        name = unit["name"]
+        if name == SORCERER:
+            try:
+                targets = attack_map_preview(g, [unit])[1]
+            except AI_ERRORS:
+                continue
+            for pos, data in targets.items():
+                target = next((e for e in enemies if e["id"] == data.get("target_id")), None) or at(g, pos)
+                if target is None or target["owner"] == side:
+                    continue
+                for spell in SORCERER_SPELLS:
+                    strikes.append((
+                        0.5 * ai_strike_value(g, target, P),
+                        [(cast_sorcerer_spell, (unit["id"], spell, target["id"]))],
+                    ))
+            continue
+        if name in NO_ATTACK_UNITS or name in MAGES or name == DECIMANT:
+            continue
+        try:
+            costs = paths(g, unit, allow_attack=True)[0]
+        except AI_ERRORS:
+            continue
+        origin = tuple(unit["pos"])
+        low, high = ai_strike_reach(unit)
+        if name != RAMPANT or not unit.get("planted"):
+            for target in enemies:
+                if tuple(target["pos"]) in costs and not melee_cannot_reach(unit, target):
+                    if name == "Costaud" and target["kind"] == "unit":
+                        continue
+                    melee.setdefault(target["id"], (target, []))[1].append(unit)
+        if not high or (name == HELL_CATAPULT and not unit.get("established")):
+            continue
+        budget = remaining_actions(g, unit)
+        spots = [origin] if budget else []
+        if name not in IMMOBILE_UNITS and name not in (RAMPANT, HELL_CATAPULT):
+            spots += [p for p, c in costs.items() if c < budget and p not in occupied]
+        for target in enemies:
+            where = tuple(target["pos"])
+            in_range = [
+                p for p in spots
+                if low <= distance(p, where) <= high + (terrain(g, p) == "mountain")
+            ]
+            if not in_range:
+                continue
+            their = UNITS.get(target["name"], {}).get("range", 0) if target["kind"] == "unit" else 0
+
+            def rank(p):
+                gap = distance(p, where)
+                place = ctx["place"](unit, p) if ctx else 0.0
+                return (gap > max(1, their), place + 4 * gap, p == origin, p)
+
+            in_range.sort(key=rank, reverse=True)
+            kept = 0
+            for p in in_range[:6]:
+                probe = unit if p == origin else dict(
+                    unit, pos=list(p), movement_spent_turn=g["turn"],
+                    movement_spent=movement_spent(g, unit) + costs[p],
+                )
+                try:
+                    value = ai_shot_estimate(g, probe, target, P)
+                except AI_ERRORS:
+                    continue
+                shot = (ranged_attack, (unit["id"], target["id"]))
+                strikes.append((value, [shot] if p == origin else [(move_unit, (unit["id"], p)), shot]))
+                kept += 1
+                if kept >= (2 if ctx else 1):
+                    break
+
+    for target, fighters in melee.values():
+        try:
+            for unit in fighters:
+                strikes.append((ai_melee_estimate(g, [unit], target, P), [("melee", ([unit["id"]], target["id"]))]))
+            # Groupe le plus économe qui l'emporte, seulement si personne n'y
+            # arrive seul.
+            walkers = sorted(
+                (u for u in fighters if not is_shooter(u)),
+                key=lambda u: (-float(u["pf"]), u["id"]),
+            )[:6]
+            defense = float(target["pf"])
+            if walkers and float(walkers[0]["pf"]) < defense:
+                for size in (2, 3):
+                    teams = [
+                        team for team in itertools.combinations(walkers, size)
+                        if sum(float(u["pf"]) for u in team) >= defense
+                    ]
+                    if teams:
+                        team = min(teams, key=lambda t: (sum(ai_unit_value(u) for u in t), [u["id"] for u in t]))
+                        strikes.append((
+                            ai_melee_estimate(g, list(team), target, P),
+                            [("melee", ([u["id"] for u in team], target["id"]))],
+                        ))
+                        break
+        except AI_ERRORS:
+            continue
+    strikes.sort(key=lambda s: -s[0])
+    return strikes
+
+
+def ai_strike_steps(g, steps):
+    """Remplace « melee » par l'attaque réelle (occupant et pertes choisis)."""
+    if steps[0][0] != "melee":
+        return steps
+    ids, target_id = steps[0][1]
+    try:
+        occupier, losses = ai_melee_args(g, ids, target_id)
+    except AI_ERRORS:
+        return None
+    return [(attack, (ids, target_id, occupier, losses))]
+
+
+def ai_play_strike(g, steps):
+    steps = ai_strike_steps(g, steps)
+    if steps is None:
+        return None, None
+    return ai_tactic_simulate(g, steps), steps
+
+
+def ai_best_reply(state, side, me, P, sims):
+    """Meilleure frappe de « side » : (gain vu par ce camp, état obtenu)."""
+    base = ai_material(state, me, P)
+    best, best_state = 0.0, None
+    for estimate, steps in ai_strikes(state, side, P)[:sims]:
+        if estimate <= 0 and best_state is not None:
+            break
+        after, _ = ai_play_strike(state, steps)
+        if after is None:
+            continue
+        delta = ai_material(after, me, P) - base
+        gain = delta if side == me else -delta
+        if gain > best:
+            best, best_state = gain, after
+    return best, best_state
+
+
+def ai_foresee(state, me, P, plies, sims, deadline):
+    """Frappes alternées sur tout le plateau : bilan vu par l'IA."""
+    total = 0.0
+    turn = state["turn"]
+    for _ in range(plies):
+        if state.get("winner") is not None or state.get("phase") != "move" or state["turn"] != turn:
+            break
+        if time.time() > deadline:
+            break
+        side = state["active"]
+        gain, after = ai_best_reply(state, side, me, P, sims)
+        if after is None:
+            if 1 - side in state.get("passed", []):
+                break
+            state = dict(state, active=1 - side)
+            state.pop("moving_unit_id", None)
+            continue
+        total += gain if side == me else -gain
+        state = after
+    return total
+
+
+def ai_tactic_threats(g, me):
+    return [
+        (tuple(e["pos"]), ai_threat_radius(g, e), float(e["pf"]), ai_unit_role(e["name"]) == "melee",
+         e["name"] == "Costaud")
+        for e in ai_enemy_pieces(g, me)
+        if e["kind"] == "unit" and e["name"] not in NO_ATTACK_UNITS and e["name"] != WORKER
+    ]
+
+
+def ai_tactic_risk(threats, unit, pos):
+    """Part de la valeur de l'unité en jeu sur cette case, au prochain tour."""
+    flying = is_flying(unit)
+    hits = sorted((
+        pf for where, radius, pf, melee, siege in threats
+        if not siege and distance(pos, where) <= radius and not (flying and melee)
+    ), reverse=True)
+    if not hits:
+        return 0.0
+    mine = float(unit["pf"])
+    if hits[0] >= mine:
+        return 1.0
+    if sum(hits[:2]) >= mine:
+        return 0.7
+    if sum(hits[:3]) >= mine:
+        return 0.45
+    return 0.15
+
+
+def ai_tactic_context(g, me, P):
+    """Contexte de placement : celui du moteur commun, risque exact en plus."""
+    calm = dict(P, danger=0.0)
+    ctx = ai_context(g, me, calm)
+    weight = AI_TACTIC["danger"] * P["danger"] / AI_PARAMS["expert"]["danger"]
+    cache = {}
+    ctx["exact_threats"] = ai_tactic_threats(g, me)
+
+    def place(unit, pos, threats=None):
+        k = (unit["id"], pos)
+        if k not in cache:
+            cache[k] = ai_place_score(ctx, unit, pos)
+        risk = ai_tactic_risk(ctx["exact_threats"] if threats is None else threats, unit, pos)
+        return cache[k] - weight * risk * ai_unit_value(unit)
+
+    ctx["place"] = place
+    return ctx
+
+
+def ai_tactic_position(g, me, ctx):
+    """Placement de toute l'armée et bases à portée de l'ennemi."""
+    threats = ai_tactic_threats(g, me)
+    score = sum(
+        ctx["place"](u, tuple(u["pos"]), threats) for u in g["entities"]
+        if u["owner"] == me and u["kind"] == "unit" and u["name"] != WORKER
+    )
+    lost = g["players"][1 - me].get("bases", 0)
+    for base in g["entities"]:
+        if base["owner"] != me or base["kind"] != "base":
+            continue
+        where = tuple(base["pos"])
+        close = sum(pf for pos, radius, pf, _, _ in threats if distance(pos, where) <= radius)
+        if close:
+            score -= AI_TACTIC["base_threat"] * (1 + lost) * min(1.0, close / max(0.5, float(base["pf"])))
+    return score
+
+
+def ai_tactic_step(bundle, me, level):
+    """Une activation : la meilleure frappe ou le meilleur déplacement, une
+    fois les ripostes prévues."""
+    g = bundle["game"]
+    P = ai_posture(g, me, ai_params(level))
+    deadline = time.time() + AI_TACTIC["budget"]
+    ctx = ai_tactic_context(g, me, P)
+    start = ai_material(g, me, P) + ai_tactic_position(g, me, ctx)
+
+    def gain_of(after):
+        return ai_material(after, me, P) + (
+            0.0 if after.get("winner") is not None else ai_tactic_position(after, me, ctx)
+        ) - start
+
+    options = []  # (gain, étapes, état obtenu ou None)
+    for _, steps in ai_strikes(g, me, P, ctx)[:AI_TACTIC["sims"]]:
+        after, played = ai_play_strike(g, steps)
+        if after is None:
+            continue
+        if after.get("winner") == me:
+            return ai_tactic_commit(bundle, played)
+        options.append((gain_of(after) + P.get("attack_drive", 0.0), played, after))
+    for fn, args, _ in ai_special_candidates(g):
+        after = ai_tactic_simulate(g, [(fn, args)])
+        if after is not None:
+            options.append((gain_of(after), [(fn, args)], after))
+    for unit in ai_active_units(g, me):
+        try:
+            destinations = move_preview(g, unit)[0]
+        except AI_ERRORS:
+            continue
+        here = ctx["place"](unit, tuple(unit["pos"]))
+        for pos in sorted(destinations):
+            options.append((ctx["place"](unit, pos) - here, [(move_unit, (unit["id"], pos))], None))
+    options.sort(key=lambda item: -item[0])
+
+    if (1 - me) not in g.get("passed", []) and options:
+        now = dict(g, active=1 - me)
+        now.pop("moving_unit_id", None)
+        plies, sims = AI_TACTIC["plies"], AI_TACTIC["reply_sims"]
+        baseline = ai_foresee(now, me, P, plies, sims, deadline)
+        checked, movers = [], {}
+        rest = []
+        for gain, steps, after in options:
+            if len(checked) >= AI_TACTIC["top"] or time.time() > deadline:
+                rest.append((gain, steps, after))
+                continue
+            if after is None:
+                # Deux cases par unité au plus : varier les pièces étudiées.
+                uid = steps[0][1][0]
+                if movers.get(uid, 0) >= 2:
+                    rest.append((gain, steps, after))
+                    continue
+                movers[uid] = movers.get(uid, 0) + 1
+                after = ai_tactic_simulate(g, steps)
+                if after is None:
+                    continue
+            state = after
+            if after.get("moving_unit_id") is not None and after.get("active") == me:
+                # L'unité pourrait encore agir : on suppose qu'elle s'arrête là.
+                state = dict(after, active=1 - me)
+                state.pop("moving_unit_id")
+            future = 0.0
+            if state.get("winner") is None:
+                future = ai_foresee(state, me, P, plies, sims, deadline) - baseline
+            checked.append((gain + AI_TACTIC["weight"] * future, steps, after))
+        checked.sort(key=lambda item: -item[0])
+        options = checked + rest
+
+    for gain, steps, _ in options[:AI_TRIES]:
+        if gain <= 0:
+            break
+        if ai_tactic_commit(bundle, steps):
+            return True
+    # Attaques bonus (Nain, Décimant) sans intérêt : y renoncer, sans passer.
+    for fn, args, _ in ai_special_candidates(g):
+        if ai_tactic_commit(bundle, [(fn, args)]):
+            return True
+    moving = g.get("moving_unit_id")
+    if moving is not None and ai_tactic_commit(bundle, [(finish_unit_activation, (moving,))]):
+        return True
+    return ai_tactic_commit(bundle, [(pass_turn, ())])
+
+
+def ai_tactic_commit(bundle, steps):
+    """Joue le coup choisi pour de bon, effets visuels compris."""
+    g = bundle["game"]
+    trial = {"game": ai_clone(g), "draft": None, "committed": None}
+    try:
+        for fn, args in steps:
+            game_action(trial, fn, *args)
+    except AI_ERRORS:
+        return False
+    bundle["game"] = ai_restore_log(g, trial["game"])
+    return True
+
+
+_lw_tactic_previous_ai_move_step = ai_move_step
+
+
+def ai_move_step(bundle, me, level):
+    if level not in AI_TACTIC_LEVELS or me in AI_TACTIC_DISABLED:
+        return _lw_tactic_previous_ai_move_step(bundle, me, level)
+
+    def step():
+        _AI_PLAN_LEVEL[me] = level
+        try:
+            if ai_plan(bundle["game"], me) is not None and ai_rampant_step(bundle, me):
+                return True
+            return ai_tactic_step(bundle, me, level)
+        finally:
+            _AI_PLAN_LEVEL.pop(me, None)
+
+    return ai_with_adaptation(bundle["game"], me, level, step)
+
+
+# ============================================================
+# IA : LIVRES DE STRATÉGIE (Expert et Destructeur sanguinaire)
+# Un livre précise ou corrige le plan de la faction : bases fondées avant
+# toute autre dépense, tours des changements d'âge, bâtiments, unités et
+# améliorations. Ils sont dans livres_ia.py, un par faction adverse. Le
+# premier livre de chaque faction est le meilleur en
+# tournoi ; les suivants servent quand un joueur sait battre le premier
+# (voir « L'IA apprend de ses parties »).
+#   expansion     {tour: bases à fonder en premier}
+#   ages          {âge: tour visé}
+#   batiments     {âge: [(bâtiment, nombre), …]}
+#   poids         {unité: préférence de recrutement}
+#   ameliorations {amélioration: intérêt ; 0 = jamais, 2000 et plus = d'abord}
+#   posture       [(dernier tour, {réglage: coefficient}), …] : par exemple
+#                 tenir ses bases les premiers tours, puis avancer
+# ============================================================
+
+from livres_ia import LIVRES as AI_LIVRES
+
+AI_LIVRE_IMPOSE = {}   # siège -> livre imposé (tournois)
+_AI_MEMOIRE = threading.local()
+
+
+def ai_memoire(me):
+    """Ce que l'IA sait du joueur pour la partie en cours ({} sinon)."""
+    siege, memoire = getattr(_AI_MEMOIRE, "partie", (None, None))
+    return memoire if siege == me and memoire else {}
+
+
+def ai_livre(g, me):
+    if ai_plan(g, me) is None:
+        return {}
+    if me in AI_LIVRE_IMPOSE:
+        return AI_LIVRE_IMPOSE[me]
+    livres = AI_LIVRES[faction_id(g, me)]
+    if not livres:
+        return {}
+    livre = livres.get(ai_memoire(me).get("plan")) or next(iter(livres.values()))
+    return livre.get(faction_id(g, 1 - me), {})
+
+
+def ai_posture(g, me, P):
+    """Réglages de manœuvre du tour, corrigés par la posture du livre."""
+    for last, factors in ai_livre(g, me).get("posture", ()):
+        if g["turn"] <= last:
+            return dict(P, **{name: P[name] * factor for name, factor in factors.items()})
+    return P
+
+
+_lw_livre_previous_unit_weight = ai_plan_unit_weight
+
+
+def ai_plan_unit_weight(g, me, plan, name):
+    weight = ai_livre(g, me).get("poids", {}).get(name)
+    return _lw_livre_previous_unit_weight(g, me, plan, name) if weight is None else weight
+
+
+_lw_livre_previous_plan_buildings = ai_plan_buildings
+
+
+def ai_plan_buildings(g, me, plan):
+    listed = ai_livre(g, me).get("batiments", {}).get(g["players"][me]["age"])
+    return _lw_livre_previous_plan_buildings(g, me, plan) if listed is None else listed
+
+
+_lw_livre_previous_age_turn = ai_plan_age_turn
+
+
+def ai_plan_age_turn(g, me, plan, age):
+    turn = ai_livre(g, me).get("ages", {}).get(age)
+    return _lw_livre_previous_age_turn(g, me, plan, age) if turn is None else turn
+
+
+_lw_livre_previous_upgrade_value = ai_upgrade_value
+
+
+def ai_upgrade_value(g, me, name):
+    value = ai_livre(g, me).get("ameliorations", {}).get(name)
+    return _lw_livre_previous_upgrade_value(g, me, name) if value is None else value
+
+
+def ai_expansion(g, me):
+    """Bases du livre, fondées avant de dépenser l'or ailleurs."""
+    for _ in range(ai_livre(g, me).get("expansion", {}).get(g["turn"], 0)):
+        new = ai_dn_colony(g, me, (0, 0)) if faction_id(g, me) == DERNIERS_NES else ai_try_colony(g, me, (0, 0))
+        if new is g:
+            break
+        g = new
+    return g
+
+
+_lw_livre_previous_ai_production = ai_production
+
+
+def ai_production(draft, me, level):
+    if level in AI_TACTIC_LEVELS and not is_vagabond(draft, me):
+        _AI_PLAN_LEVEL[me] = level
+        try:
+            plan = ai_plan(draft, me)
+            if plan is not None:
+                draft["_ai_mana_weight"] = ai_mana_weight(draft, me)
+                draft["_ai_rich_bonus"] = ai_plan_rich_bonus(plan)
+                new = ai_expansion(draft, me)
+                for g in (draft, new):
+                    g.pop("_ai_mana_weight", None)
+                    g.pop("_ai_rich_bonus", None)
+                draft = new
+        except AI_ERRORS:
+            pass
+        finally:
+            _AI_PLAN_LEVEL.pop(me, None)
+    return _lw_livre_previous_ai_production(draft, me, level)
+
+
+# ============================================================
+# JOURNAL PERMANENT DES PARTIES (voir journal_parties.py)
+# Chaque partie (contre l'IA, à deux ou en ligne) est écrite coup par coup
+# dans le dossier « journaux ». Une erreur d'écriture est signalée sur
+# l'accueil, sans jamais bloquer la partie.
+# ============================================================
+
+import io
+import zipfile
+
+import journal_parties
+
+
+def journal_infos(bundle, mode, names=None):
+    g = bundle["game"]
+    infos = {
+        "mode": mode, "factions": [faction_id(g, 0), faction_id(g, 1)],
+        "noms_factions": [faction_of(g, 0)["name"], faction_of(g, 1)["name"]],
+        "premier": g["first"], "victoire": g.get("victory_mode"),
+    }
+    config = ai_config(bundle)
+    if config is not None:
+        infos.update(
+            siege_ia=config["seat"], niveau=config.get("level"), plan=config.get("plan"),
+            joueur=(bundle.get("names") or {}).get(str(1 - config["seat"]), ""),
+        )
+    elif names:
+        infos["joueurs"] = [names.get(0) or "", names.get(1) or ""]
+    return infos
+
+
+def journal_sync(bundle, mode, names=None):
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("game"), dict):
+        return
+    try:
+        journal_parties.enregistrer(
+            bundle, journal_infos(bundle, mode, names), game_forfeiter(bundle["game"])
+        )
+        st.session_state.pop("journal_error", None)
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        st.session_state.journal_error = f"Journal de la partie non enregistré : {exc}"
+
+
+_lw_journal_previous_ai_autoplay = ai_autoplay
+
+
+def ai_autoplay():
+    # Avant la réponse de l'IA : les coups du joueur (et ses annulations).
+    bundle = st.session_state.get("bundle")
+    mode = "ia" if ai_config(bundle) is not None else "local"
+    journal_sync(bundle, mode)
+    _lw_journal_previous_ai_autoplay()
+    if st.session_state.get("bundle") is not bundle:
+        journal_sync(st.session_state.bundle, mode)
+
+
+_lw_journal_previous_online_sync = online_sync
+
+
+def online_sync(room, seat, publish=True):
+    result = _lw_journal_previous_online_sync(room, seat, publish)
+    with online_lock():
+        journal_sync(room.get("bundle"), "en ligne", room.get("names"))
+    return result
+
+
+# ============================================================
+# L'IA APPREND DE SES PARTIES (Expert et Destructeur sanguinaire)
+# Au lancement d'une partie, l'IA relit ses parties terminées contre ce
+# joueur, avec les mêmes factions, et en tire :
+#   - le livre de stratégie : celui que le joueur sait battre est abandonné ;
+#   - ses unités : celles qui rapportent plus qu'elles ne coûtent contre
+#     lui sont davantage recrutées (de −25 % à +30 %) ;
+#   - le tour de son premier assaut : l'IA garde ses bases à ce moment-là.
+# Ce savoir est inscrit dans la partie : il ne change pas en cours de jeu.
+# ============================================================
+
+AI_ASSAUT_TOT = 6   # assaut jugé précoce jusqu'à ce tour
+
+
+def ai_damage_worth(name, kind, damage):
+    """Valeur en or des PF perdus par une pièce."""
+    if kind == "base":
+        return 1500.0 * damage
+    data = UNITS.get(name)
+    if data is None:
+        return 100.0 * damage
+    price = data["cost"] / max(1, data["batch"]) + 140 * data["mana"]
+    return max(price / max(0.5, float(data["pf"])), 100.0) * damage
+
+
+def ai_learn(bundle):
+    """Mémoire du joueur pour cette partie, ou {} (première rencontre)."""
+    config = ai_config(bundle)
+    if config is None or config.get("level") not in AI_TACTIC_LEVELS:
+        return {}
+    g, me = bundle["game"], config["seat"]
+    name = (bundle.get("names") or {}).get(str(1 - me), "")
+    fid = faction_id(g, me)
+    past = journal_parties.parties_contre(
+        journal_parties.lire_toutes(), name, fid, faction_id(g, 1 - me)
+    ) if name else []
+    memory = journal_parties.lecons(past, ai_damage_worth)
+    memory["plan"] = journal_parties.choisir_plan(
+        list(AI_LIVRES[fid]), memory["plans"], bundle.get("game_id")
+    )
+    return memory
+
+
+_lw_learn_previous_reset_session = reset_session
+
+
+def reset_session(bundle=None):
+    _lw_learn_previous_reset_session(bundle)
+    config = ai_config(bundle) if isinstance(bundle, dict) else None
+    if config is None or "memoire" in config or config.get("level") not in AI_TACTIC_LEVELS:
+        return
+    try:
+        config["memoire"] = ai_learn(bundle)
+    except (OSError, TypeError, ValueError, KeyError):
+        config["memoire"] = {}  # journal illisible : l'IA joue sans expérience
+    config["plan"] = config["memoire"].get("plan")
+
+
+_lw_learn_previous_ai_take_turn = ai_take_turn
+
+
+def ai_take_turn(bundle):
+    config = ai_config(bundle)
+    memory = (config or {}).get("memoire")
+    _AI_MEMOIRE.partie = (config["seat"], memory) if isinstance(memory, dict) else (None, None)
+    try:
+        return _lw_learn_previous_ai_take_turn(bundle)
+    finally:
+        _AI_MEMOIRE.partie = (None, None)
+
+
+_lw_learn_previous_ai_unit_score = ai_unit_score
+
+
+def ai_unit_score(g, me, name, P, want_mana, boosted):
+    score = _lw_learn_previous_ai_unit_score(g, me, name, P, want_mana, boosted)
+    return score * (ai_memoire(me).get("unites") or {}).get(name, 1.0) if score > 0 else score
+
+
+def ai_assault_expected(g, me):
+    """Ce joueur attaque tôt, et c'est à peu près maintenant."""
+    turn = ai_memoire(me).get("assaut")
+    return turn is not None and turn <= AI_ASSAUT_TOT and turn - 2 <= g["turn"] <= turn + 1
+
+
+_lw_learn_previous_ai_army_behind = ai_army_behind
+
+
+def ai_army_behind(g, me):
+    # Assaut attendu : l'or gardé pour l'âge suivant passe dans l'armée.
+    return ai_assault_expected(g, me) or _lw_learn_previous_ai_army_behind(g, me)
+
+
+def render_ai_experience(bundle):
+    config = ai_config(bundle) or {}
+    memory = config.get("memoire") or {}
+    if config.get("level") not in AI_TACTIC_LEVELS:
+        return
+    with st.expander("📜 Ce que l'IA a retenu de vos parties précédentes", expanded=False):
+        count = memory.get("parties", 0)
+        if not count:
+            st.caption(
+                "Première rencontre avec ces deux factions : l'IA joue sa meilleure stratégie. "
+                "Termine la partie et elle en tiendra compte la prochaine fois."
+            )
+            return
+        won = sum(score[0] for score in memory["plans"].values())
+        st.markdown(f"**{count} partie(s) étudiée(s)** · l'IA en a gagné {won}")
+        lines = []
+        if memory.get("plan"):
+            lines.append(f"Stratégie choisie pour cette partie : {memory['plan']}.")
+        better = sorted((n for n, c in memory["unites"].items() if c >= 1.08), key=lambda n: -memory["unites"][n])
+        worse = sorted((n for n, c in memory["unites"].items() if c <= 0.92), key=lambda n: memory["unites"][n])
+        if better:
+            lines.append("Rentables contre toi, davantage recrutées : " + ", ".join(better[:4]) + ".")
+        if worse:
+            lines.append("Peu rentables contre toi, moins recrutées : " + ", ".join(worse[:4]) + ".")
+        if memory.get("assaut") is not None:
+            lines.append(f"Ton premier assaut sur ses bases arrive en moyenne au tour {memory['assaut']:.0f}.")
+        for line in lines:
+            st.caption("• " + line)
+
+
+_lw_learn_previous_render_general_info = render_general_info
+
+
+def render_general_info(bundle):
+    _lw_learn_previous_render_general_info(bundle)
+    if isinstance(bundle, dict) and isinstance(bundle.get("game"), dict):
+        render_ai_experience(bundle)
+
+
+# --- Journaux : télécharger et importer (Streamlit Cloud efface les
+#     fichiers au redémarrage de l'application).
+
+JOURNAL_IMPORT_LIMIT = 50 * 1024 * 1024
+
+
+def journal_archive():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(journal_parties.DOSSIER.glob("*.jsonl")):
+            archive.writestr(path.name, path.read_bytes())
+    return buffer.getvalue()
+
+
+def journal_import(data):
+    """Nombre de parties ajoutées ; les parties déjà connues sont ignorées."""
+    added = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = [i for i in archive.infolist() if i.filename.endswith(".jsonl")]
+        if sum(i.file_size for i in entries) > JOURNAL_IMPORT_LIMIT:
+            raise ValueError("archive trop volumineuse")
+        for entry in entries:
+            added += journal_parties.importer(archive.read(entry).decode("utf-8"))
+    return added
+
+
+_lw_journal_previous_render_profiles_page = render_profiles_page
+
+
+def render_profiles_page():
+    _lw_journal_previous_render_profiles_page()
+    games = journal_parties.lire_toutes()
+    st.markdown("**📜 Journaux des parties**")
+    st.caption(
+        f"{len(games)} partie(s) enregistrée(s) coup par coup. L'IA Expert et le Destructeur sanguinaire "
+        "relisent celles jouées contre toi avant chaque nouvelle partie."
+    )
+    if st.session_state.get("journal_error"):
+        st.warning(st.session_state.journal_error)
+    if games:
+        st.download_button(
+            "📥 Télécharger les journaux", data=journal_archive(), file_name="journaux_parties.zip",
+            mime="application/zip", key="journal_download",
+        )
+    uploaded = st.file_uploader("📤 Importer des journaux (archive téléchargée auparavant)", type=["zip"], key="journal_upload")
+    if uploaded is not None and st.button("Importer les journaux", key="journal_import"):
+        try:
+            st.success(f"{journal_import(uploaded.getvalue())} partie(s) importée(s).")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            st.error(f"Archive de journaux invalide : {exc}")
+
+
+# ============================================================
+# CATAPULTE DE L'ENFER : S'ÉTABLIR POUR TIRER
+# - Mobile (état de départ) : elle se déplace mais ne tire pas.
+# - S'établir lui prend tout son tour ; elle peut tirer dès le suivant,
+#   sans pouvoir bouger. Redevenir mobile lui prend aussi un tour.
+# - Aucun tir automatique : elle ne devient plus Trébuchet.
+# ============================================================
+
+def switch_hell_catapult(g, unit_id, established):
+    require_phase(g, "move")
+    unit = entity(g, unit_id)
+    if unit["name"] != HELL_CATAPULT or unit["owner"] != g["active"]:
+        raise ValueError("Choisis une de tes Catapultes de l'enfer.")
+    if bool(unit.get("established")) == established:
+        raise ValueError(f"Cette Catapulte de l'enfer est déjà {'établie' if established else 'mobile'}.")
+    if not can_move(g, unit):
+        raise ValueError("Cette unité ne peut plus agir ce tour.")
+    if movement_spent(g, unit):
+        raise ValueError("S'établir prend un tour entier : la Catapulte de l'enfer a déjà bougé ce tour.")
+
+    unit["established"] = established
+    unit["acted"] = True
+    if g.get("moving_unit_id") == unit["id"]:
+        g.pop("moving_unit_id")
+    if established:
+        log(g, f"Catapulte de l'enfer #{unit['id']} s'établit : elle pourra tirer au prochain tour.")
+    else:
+        log(g, f"Catapulte de l'enfer #{unit['id']} redevient mobile : elle pourra bouger au prochain tour.")
+    next_activation(g)
+
+
+def establish_catapult(g, unit_id):
+    switch_hell_catapult(g, unit_id, True)
+
+
+def mobilize_catapult(g, unit_id):
+    switch_hell_catapult(g, unit_id, False)
+
+
+_lw_establish_previous_siege_values = siege_values
+
+
+def siege_values(g, attacker, target):
+    if attacker["name"] == HELL_CATAPULT and not attacker.get("established"):
+        raise ValueError("La Catapulte de l'enfer doit d'abord s'établir (1 tour) pour tirer.")
+    return _lw_establish_previous_siege_values(g, attacker, target)
+
+
+_lw_establish_previous_move_preview = move_preview
+
+
+def move_preview(g, unit):
+    if unit is not None and unit.get("established"):
+        return {}, {}
+    return _lw_establish_previous_move_preview(g, unit)
+
+
+_lw_establish_previous_move_unit = move_unit
+
+
+def move_unit(g, eid, destination):
+    if entity(g, eid).get("established"):
+        raise ValueError("Catapulte de l'enfer établie : rends-la mobile (1 tour) pour la déplacer.")
+    return _lw_establish_previous_move_unit(g, eid, destination)
+
+
+def render_hell_catapult_state(g, unit, prefix):
+    if unit.get("established"):
+        st.success("🏗️ Établie : elle peut tirer, mais pas se déplacer.")
+        label, action = "🛞 Redevenir mobile (prend ce tour)", mobilize_catapult
+    else:
+        st.info("🛞 Mobile : elle peut se déplacer. Pour tirer, elle doit d'abord s'établir.")
+        label, action = "🏗️ S'établir (prend ce tour)", establish_catapult
+    if can_move(g, unit):
+        moved = bool(movement_spent(g, unit))
+        if st.button(
+            label, key=f"{prefix}_establish_{unit['id']}", disabled=moved,
+            help="Impossible après un déplacement : cela prend un tour entier." if moved else None,
+        ):
+            perform(game_action, action, unit["id"])
+
+
+AI_ESTABLISHED_WATCH = 7   # établie, elle attend un ennemi jusqu'à cette distance
+
+
+def ai_hell_catapult_step(bundle, me):
+    """L'IA établit ses Catapultes de l'enfer quand une cible est à portée, et
+    les rend mobiles quand plus aucun ennemi n'approche."""
+    g = bundle["game"]
+    catapults = [
+        u for u in g["entities"]
+        if u["owner"] == me and u["name"] == HELL_CATAPULT and can_move(g, u) and not movement_spent(g, u)
+    ]
+    if not catapults:
+        return False
+    low, high = SIEGE_RANGES[HELL_CATAPULT]
+    enemies = [tuple(e["pos"]) for e in ai_enemy_pieces(g, me) if not flying_enemy(e, me)]
+    for unit in catapults:
+        gaps = [distance(tuple(unit["pos"]), p) for p in enemies]
+        if unit.get("established"):
+            action = None if any(low <= gap <= AI_ESTABLISHED_WATCH for gap in gaps) else mobilize_catapult
+        else:
+            action = establish_catapult if any(low <= gap <= high for gap in gaps) else None
+        after = ai_simulate(g, action, unit["id"]) if action is not None else None
+        if after is not None:
+            bundle["game"] = ai_restore_log(g, after)
+            return True
+    return False
+
+
+_lw_establish_previous_ai_move_step = ai_move_step
+
+
+def ai_move_step(bundle, me, level):
+    return ai_hell_catapult_step(bundle, me) or _lw_establish_previous_ai_move_step(bundle, me, level)
+
+
+AI_LEVELS["astra"] = "☁️ Astra 6.3"
+AI_LEVEL_TEXT["astra"] = (
+    "Astra décide de ses actions via Azure. Les règles du jeu les valident avant application."
+)
+
+
+def astra_observation(bundle, me):
+    game = bundle["game"]
+    view = bundle.get("draft") if game["phase"] == "build" else game
+    view = view or game
+    public_fields = ("id", "owner", "name", "kind", "pos", "pf", "max_pf", "wait", "slow_until_turn")
+    own_fields = public_fields + (
+        "acted", "used", "movement_spent", "movement_spent_turn",
+        "next_spell_turn", "loot", "extra_attack_turn",
+        "frozen_until_turn", "summoned_turn", "trample_age",
+    )
+    pieces = []
+    for piece in view["entities"]:
+        if not visible_to_player(view, piece, me):
+            continue
+        fields = own_fields if piece["owner"] == me else public_fields
+        item = {field: piece[field] for field in fields if field in piece}
+        item["pos"] = coord(piece["pos"])
+        pieces.append(item)
+
+    def cells(mapping):
+        return {
+            coord(tuple(int(part) for part in key_string.split(","))): value
+            for key_string, value in mapping.items()
+        }
+
+    faction = faction_of(view, me)
+    unit_names = {
+        name
+        for data in faction["buildings"].values()
+        for name in data.get("units", [])
+        if name in UNITS
+    }
+    unit_names.update(name for name in faction.get("extra_units", []) if name in UNITS)
+    unit_names.update(MUTATIONS[name][0] for name in unit_names.copy() if name in MUTATIONS)
+    unit_names.update(piece["name"] for piece in view["entities"] if piece["owner"] == me and piece["name"] in UNITS)
+    units = {name: UNITS[name] for name in sorted(unit_names)}
+    rally = game.get("dwarf_rally")
+    rally_ids = []
+    if (game["phase"] == "move" and game["active"] == me and isinstance(rally, dict)
+            and rally.get("owner") == me and rally.get("turn") == game["turn"]):
+        own_ids = {piece["id"] for piece in game["entities"] if piece["owner"] == me}
+        rally_ids = [unit_id for unit_id in rally["ids"] if unit_id in own_ids]
+    return {
+        "rules": NOTICE.replace("Prototype âge I : Déferlants contre Exilés.", ""),
+        "turn": view["turn"],
+        "phase": view["phase"],
+        "board_width": W,
+        "board_height": H,
+        "seat": me,
+        "factions": [faction_of(view, owner)["name"] for owner in (0, 1)],
+        "player": {
+            field: view["players"][me].get(field)
+            for field in ("gold", "mana", "pv", "bases", "age", "upgrades")
+        },
+        "opponent": {
+            field: game["players"][1 - me].get(field)
+            for field in ("pv", "bases", "age")
+        },
+        "entities": pieces,
+        "terrain": cells(view["terrain"]),
+        "resources": cells(view["resources"]),
+        "moving_unit_id": view.get("moving_unit_id"),
+        "dwarf_rally": rally_ids,
+        "faction_rules": faction,
+        "units": units,
+        "unit_abilities": {name: UNIT_BONUS[name] for name in units if name in UNIT_BONUS},
+        "unit_ages": {
+            name: {"min": UNIT_AGES.get(name, 1), "max": UNIT_MAX_AGES.get(name, 9)}
+            for name in units
+        },
+        "building_ages": {
+            name: BUILDING_AGES.get((faction_id(view, me), name), 1)
+            for name in faction["buildings"]
+        },
+        "upgrades": {
+            name: data for name, data in UPGRADES.items()
+            if data.get("owner") == faction_id(view, me)
+        },
+        "age_costs": AGE_COSTS,
+        "age_prerequisites": {
+            age: name for (faction, age), name in AGE_PREREQUISITES.items()
+            if faction == faction_id(view, me)
+        },
+        "rejected_actions": st.session_state.get("astra_rejected", []),
+    }
+
+
+def astra_apply_action(bundle, me, action):
+    game = bundle["game"]
+    name = action.get("action")
+    if game["active"] != me or game["winner"] is not None:
+        raise ValueError("Ce n'est pas au tour d'Astra.")
+
+    def integer(key):
+        value = action.get(key)
+        if type(value) is not int:
+            raise ValueError(f"Paramètre {key} invalide.")
+        return value
+
+    def text(key):
+        value = action.get(key)
+        if not isinstance(value, str) or not value or len(value) > 100:
+            raise ValueError(f"Paramètre {key} invalide.")
+        return value
+
+    def own_piece(piece_id):
+        piece = entity(game, piece_id)
+        if piece["owner"] != me:
+            raise ValueError("Cette pièce n'appartient pas à Astra.")
+        return piece
+
+    def visible_target(piece_id):
+        piece = entity(game, piece_id)
+        if piece["owner"] == me or not visible_to_player(game, piece, me):
+            raise ValueError("La cible doit être une pièce adverse visible.")
+        return piece
+
+    def integer_list(key, maximum):
+        values = action.get(key)
+        if not isinstance(values, list) or not 1 <= len(values) <= maximum:
+            raise ValueError(f"Liste {key} invalide.")
+        if any(type(value) is not int for value in values) or len(values) != len(set(values)):
+            raise ValueError(f"Liste {key} invalide.")
+        return values
+
+    if game["phase"] == "build":
+        ensure_draft(bundle)
+        draft = bundle["draft"]
+        if name == "commit":
+            commit_plan(bundle)
+        elif name == "build":
+            source = integer("source")
+            if entity(draft, source)["owner"] != me:
+                raise ValueError("Cette pièce n'appartient pas à Astra.")
+            accelerated = action.get("accelerated", False)
+            if type(accelerated) is not bool:
+                raise ValueError("Paramètre accelerated invalide.")
+            draft_action(bundle, build, source, text("name"), pos_from_coord(text("cell")), accelerated)
+        elif name == "recruit":
+            source = integer("source")
+            if entity(draft, source)["owner"] != me:
+                raise ValueError("Cette pièce n'appartient pas à Astra.")
+            positions = action.get("cells")
+            if not isinstance(positions, list) or not positions or len(positions) > 10:
+                raise ValueError("Liste de cases invalide.")
+            if any(not isinstance(pos, str) or len(pos) > 10 for pos in positions):
+                raise ValueError("Liste de cases invalide.")
+            draft_action(bundle, recruit, source, text("name"), [pos_from_coord(pos) for pos in positions])
+        elif name == "upgrade":
+            draft_action(bundle, purchase_upgrade, text("name"))
+        elif name == "age":
+            draft_action(bundle, advance_age, integer("age"))
+        elif name == "mutate":
+            unit = integer("unit")
+            if entity(draft, unit)["owner"] != me:
+                raise ValueError("Cette pièce n'appartient pas à Astra.")
+            draft_action(bundle, mutate_unit, unit)
+        else:
+            raise ValueError("Action de production inconnue.")
+        return
+
+    if game["phase"] != "move":
+        raise ValueError("Phase non prise en charge.")
+    if name == "move":
+        unit = integer("unit")
+        own_piece(unit)
+        game_action(bundle, move_unit, unit, pos_from_coord(text("cell")))
+    elif name == "move_path":
+        unit = integer("unit")
+        own_piece(unit)
+        path = action.get("cells")
+        if not isinstance(path, list) or not path or len(path) > 20:
+            raise ValueError("Chemin invalide.")
+        if any(not isinstance(pos, str) or len(pos) > 10 for pos in path):
+            raise ValueError("Chemin invalide.")
+        game_action(bundle, move_unit_path, unit, [pos_from_coord(pos) for pos in path])
+    elif name == "ranged":
+        unit, target = integer("unit"), integer("target")
+        own_piece(unit)
+        visible_target(target)
+        game_action(bundle, ranged_attack, unit, target)
+    elif name == "attack":
+        units, target = integer_list("units", 10), integer("target")
+        for unit in units:
+            own_piece(unit)
+        visible_target(target)
+        occupier, losses = ai_melee_args(game, units, target)
+        game_action(bundle, attack, units, target, occupier, losses)
+    elif name == "mutate":
+        unit = integer("unit")
+        own_piece(unit)
+        game_action(bundle, battle_mutation, unit)
+    elif name == "mage_spell":
+        unit, targets = integer("unit"), integer_list("targets", 3)
+        own_piece(unit)
+        for target in targets:
+            visible_target(target)
+        game_action(bundle, cast_mage_spell, unit, text("spell"), targets)
+    elif name == "aramils_burn":
+        unit, targets = integer("unit"), integer_list("targets", ARAMIL_BURN_TARGETS)
+        own_piece(unit)
+        for target in targets:
+            visible_target(target)
+        game_action(bundle, aramil_burn, unit, targets)
+    elif name == "summon_titan":
+        unit = integer("unit")
+        own_piece(unit)
+        game_action(bundle, aramil_summon_titan, unit, pos_from_coord(text("cell")))
+    elif name == "end_dwarf_rally":
+        game_action(bundle, end_dwarf_rally)
+    elif name == "finish":
+        unit = integer("unit")
+        own_piece(unit)
+        game_action(bundle, finish_unit_activation, unit)
+    elif name == "pass":
+        game_action(bundle, pass_turn)
+    else:
+        raise ValueError("Action de manœuvre inconnue.")
+
+
+def astra_autoplay(bundle, config):
+    if st.session_state.get("astra_error"):
+        return
+    me = config["seat"]
+    if faction_id(bundle["game"], me) != EXILES or faction_id(bundle["game"], 1 - me) != DEFERLANTS:
+        st.session_state.astra_error = "Astra ne prend en charge que les Exilés contre les Déferlants."
+        return
+    for _ in range(30):
+        game = bundle["game"]
+        if game["winner"] is not None or game["active"] != me:
+            st.session_state.astra_rejected = []
+            return
+        candidate = copy.deepcopy(bundle)
+        candidate["game"]["curtain"] = False
+        if candidate["game"]["phase"] == "build":
+            ensure_draft(candidate)
+        action = None
+        try:
+            action = astra.choose_action(astra_observation(candidate, me))
+            astra_apply_action(candidate, me, action)
+        except astra.AstraError as exc:
+            st.session_state.astra_error = str(exc)
+            return
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            if isinstance(action, dict):
+                rejected = st.session_state.get("astra_rejected", [])
+                st.session_state.astra_rejected = (rejected + [action])[-5:]
+                if len(st.session_state.astra_rejected) < 3:
+                    continue
+            st.session_state.astra_error = f"Action d'Astra refusée par le jeu : {exc}"
+            return
+        st.session_state.astra_rejected = []
+        bundle = candidate
+        st.session_state.bundle = bundle
+        bump_ui(clear_selection=True)
+    st.session_state.astra_error = (
+        "Astra a atteint la limite de 30 actions consécutives. "
+        "Vérifie la partie avant de reprendre."
+    )
 
 
 if __name__ == "__main__":

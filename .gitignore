@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 profils.json
 profils.tmp
+journaux/
