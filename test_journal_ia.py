@@ -109,6 +109,25 @@ class LessonTests(unittest.TestCase):
         self.assertLess(unites["Tigre des forêts"], 1.0)
 
 
+class MctsTests(unittest.TestCase):
+    def test_simulated_turns_keep_what_the_ai_knows_about_the_player(self):
+        bundle = partie_ia()
+        bundle["ai"].update(mcts=True, memoire={"plan": "de rechange"})
+        bundle["game"]["active"] = bundle["game"]["first"] = 0
+        plans = []
+        production = app.ai_production
+
+        def espion(draft, me, level):
+            plans.append((getattr(app._AI_MCTS, "inside", False), me, app.ai_memoire(me).get("plan")))
+            return production(draft, me, level)
+
+        with patch.object(app, "ai_production", espion), patch.object(app, "MCTS_MAX_ROLLOUTS", 4):
+            app.ai_take_turn(bundle)
+        self.assertIn((True, 0, "de rechange"), plans)    # dans les simulations
+        self.assertIn((True, 1, None), plans)              # l'adversaire simulé, sans mémoire
+        self.assertEqual(plans[-1], (False, 0, "de rechange"))  # production réelle
+
+
 class TacticTests(unittest.TestCase):
     def setUp(self):
         self.bundle = partie_ia()

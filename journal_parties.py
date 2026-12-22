@@ -235,6 +235,8 @@ def parties_contre(parties, joueur, faction_ia, faction_joueur):
         siege = infos.get("siege_ia")
         if fin is None or siege not in (0, 1) or infos.get("joueur") != joueur:
             continue
+        if infos.get("claude"):
+            continue  # Claude commandait : ce n'est pas la stratégie de l'IA
         if fin.get("abandon") is not None and fin.get("tours", 0) < 4:
             continue  # partie quittée aussitôt : elle n'apprend rien
         if infos["factions"][siege] == faction_ia and infos["factions"][1 - siege] == faction_joueur:
