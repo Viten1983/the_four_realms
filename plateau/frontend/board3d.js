@@ -537,6 +537,7 @@ const CSS = `
 #lw3d-tools button { min-width: 32px; height: 32px; border: 0; border-radius: 6px; background: #f4efd8; color: #172033; font: 900 15px ${FONT}; cursor: pointer; padding: 0 6px; }
 #lw3d-tools button:hover { background: #ffffff; }
 #lw3d-tools button.off { opacity: 0.5; }
+#lw3d-tools select { height: 32px; border: 0; border-radius: 6px; background: #f4efd8; color: #172033; font: 800 14px ${FONT}; cursor: pointer; padding: 0 4px; }
 #lw3d-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 10; overflow: hidden; }
 .lw3d-banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); max-width: 80%; padding: 6px 16px; border-radius: 16px; background: rgba(12,18,28,0.85); color: #fff; font: 800 14px ${FONT}; border: 2.5px solid #dc2626; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .3s; }
 .lw3d-phase { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%) scale(0.86); opacity: 0; transition: opacity .32s ease, transform .32s ease; display: flex; align-items: center; gap: 22px; padding: 18px 44px 18px 22px; border-radius: 12px; border: 5px solid #e7b93e; box-shadow: 0 10px 40px rgba(0,0,0,0.6), inset 0 0 0 2px rgba(253,230,138,0.6); font-family: Cinzel, Georgia, 'Times New Roman', serif; color: #fff; text-align: center; }
@@ -565,11 +566,10 @@ function buildDom(container) {
         <button type="button" data-act="out" title="Dézoomer">−</button>
         <button type="button" data-act="in" title="Zoomer">+</button>
         <button type="button" data-act="reset" title="Vue de départ">⟲</button>
-        <button type="button" data-act="rot+90" title="Tourner la vue de 90° vers la gauche">↺ 90°</button>
-        <button type="button" data-act="rot+45" title="Tourner la vue de 45° vers la gauche">↺ 45°</button>
-        <button type="button" data-act="rot-45" title="Tourner la vue de 45° vers la droite">45° ↻</button>
-        <button type="button" data-act="rot-90" title="Tourner la vue de 90° vers la droite">90° ↻</button>
-        <button type="button" data-act="turn" title="Tourner la vue de 180°">↻ 180°</button>
+        <select id="lw3d-angle" title="Orientation de la vue (tourne autour du centre de l'écran)">
+          <option value="" disabled>Vue libre</option>
+          ${[0, 45, 90, 135, 180, 225, 270, 315].map(a => `<option value="${a}">↻ ${a}°${a === 0 ? " (départ)" : ""}</option>`).join("")}
+        </select>
         <button type="button" data-act="top" title="Vue de dessus">⬒</button>
         <button type="button" data-act="props" title="Décors 3D (arbres, rochers, ressources)">🌲</button>
         <button type="button" data-act="full" title="Plein écran">⛶</button>
@@ -583,6 +583,11 @@ function buildDom(container) {
   overlay = host.querySelector("#lw3d-overlay");
   toolbar = host.querySelector("#lw3d-tools");
   toolbar.querySelector('[data-act="props"]').classList.toggle("off", !showProps);
+  angleSelect = toolbar.querySelector("#lw3d-angle");
+  angleSelect.addEventListener("change", () => {
+    if (angleSelect.value !== "") rotateViewTo(Number(angleSelect.value));
+    angleSelect.blur();   // les flèches du clavier ne changent pas la vue par accident
+  });
   toolbar.addEventListener("click", event => {
     const btn = event.target.closest("button");
     if (!btn) return;
@@ -591,8 +596,6 @@ function buildDom(container) {
     else if (act === "out") dolly(1.25);
     else if (act === "reset") resetCamera(false);
     else if (act === "top") resetCamera(true);
-    else if (act === "turn") turnCamera(180);
-    else if (act && act.startsWith("rot")) turnCamera(Number(act.slice(3)));
     else if (act === "props") {
       showProps = !showProps;
       if (propsGroup) propsGroup.visible = showProps;
@@ -636,7 +639,7 @@ function buildScene() {
   controls.maxPolarAngle = Math.PI * 0.44;
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
   controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
-  controls.addEventListener("end", () => { saveCamera(); invalidate(); });
+  controls.addEventListener("end", () => { saveCamera(); invalidate(); syncAngleSelect(); });
   controls.addEventListener("change", () => {
     // Le centre de la vue reste au-dessus du plateau.
     const t = controls.target;
@@ -749,7 +752,7 @@ function flyTo(pos, target, ms = 650) {
     const e = easeInOut(t);
     camera.position.lerpVectors(p0, pos, e);
     controls.target.lerpVectors(t0, target, e);
-  }, saveCamera);
+  }, () => { saveCamera(); syncAngleSelect(); });
 }
 function resetCamera(top) { const d = defaultCamera(top); flyTo(d.pos, d.target); }
 function dolly(factor) {
@@ -757,6 +760,29 @@ function dolly(factor) {
   const len = clamp(offset.length() * factor, controls.minDistance, controls.maxDistance);
   offset.setLength(len);
   flyTo(controls.target.clone().add(offset), controls.target.clone(), 260);
+}
+// Orientation de la vue : 0° = vue de départ, puis dans le sens des
+// aiguilles d'une montre vu du dessus, par pas de 45° dans la liste.
+let angleSelect = null;
+function viewAngle() {
+  const offset = camera.position.clone().sub(controls.target);
+  const azimuth = (turnAnim ? turnAnim.goal : Math.atan2(offset.x, offset.z)) * 180 / Math.PI;
+  return ((-azimuth % 360) + 360) % 360;
+}
+function rotateViewTo(degrees) {
+  let delta = (viewAngle() - degrees) % 360;
+  if (delta > 180) delta -= 360;
+  if (delta <= -180) delta += 360;
+  if (Math.abs(delta) > 0.01) turnCamera(delta);
+}
+// La liste suit la vue : angle affiché si la vue tombe sur un cran de 45°,
+// sinon « Vue libre » (après une rotation à la souris).
+function syncAngleSelect() {
+  if (!angleSelect || turnAnim) return;
+  const a = viewAngle();
+  const nearest = Math.round(a / 45) * 45 % 360;
+  const diff = ((a - nearest + 540) % 360) - 180;   // écart signé, dans [-180, 180[
+  angleSelect.value = Math.abs(diff) < 3 ? String(nearest) : "";
 }
 // Rotation autour du centre de la vue (en degrés ; positif : vers la gauche).
 // Plusieurs clics rapides s'additionnent au lieu de se gêner.
@@ -774,7 +800,7 @@ function turnCamera(degrees) {
     if (turnAnim !== anim) return;
     const a = start + (goal - start) * easeInOut(k);
     camera.position.set(t.x + radius * Math.sin(a), t.y + y, t.z + radius * Math.cos(a));
-  }, () => { if (turnAnim === anim) { turnAnim = null; saveCamera(); invalidate(); } });
+  }, () => { if (turnAnim === anim) { turnAnim = null; saveCamera(); invalidate(); syncAngleSelect(); } });
 }
 
 // ------------------------------------------------------------
@@ -2045,7 +2071,7 @@ export function render(newArgs) {
   host.classList.toggle("locked", locked);
   show();
   buildBoard(args);
-  if (firstRender) { firstRender = false; restoreCamera(); }
+  if (firstRender) { firstRender = false; restoreCamera(); syncAngleSelect(); }
   buildPieces();
   buildHighlights();
   buildMarks();
