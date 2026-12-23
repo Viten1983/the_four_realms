@@ -5,6 +5,7 @@
 // ============================================================
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const SQRT3 = Math.sqrt(3);
 // Image du plateau, calée sur la grille (voir BACKGROUND dans index.html).
@@ -104,6 +105,8 @@ function runTweens(now) {
 // Libère géométries, matériaux et textures non partagés.
 const SHARED_GEOS = new Set();
 function shareGeo(geo) { SHARED_GEOS.add(geo); return geo; }
+const HIT_MAT = new THREE.MeshBasicMaterial({ visible: false });
+HIT_MAT.userData.shared = true;
 function disposeObject(obj) {
   obj.traverse(node => {
     if (node.geometry && !SHARED_GEOS.has(node.geometry)) node.geometry.dispose();
@@ -117,6 +120,84 @@ function disposeObject(obj) {
 }
 function clearGroup(group) {
   for (const child of [...group.children]) { group.remove(child); disposeObject(child); }
+}
+
+// ------------------------------------------------------------
+// MODÈLES 3D DES UNITÉS (fichiers .glb)
+// Une unité qui a un modèle est dessinée en figurine sur son socle aux
+// couleurs de la faction ; sans modèle (ou en attendant qu'il charge),
+// elle garde son médaillon illustré.
+// ------------------------------------------------------------
+const UNIT_MODELS = {
+  "Guerrier": "assets/units/test_guerrier.glb",
+};
+const MODEL_HEIGHT = 1.05;       // hauteur de la figurine (une case fait ~1,9 de large)
+const MODEL_FOOTPRINT = 0.9;     // largeur maximale au sol
+const modelCache = new Map();    // nom de l'unité -> { state, template }
+let gltfLoader = null;
+function unitModel(name) {
+  const path = UNIT_MODELS[name];
+  if (!path) return null;
+  let entry = modelCache.get(name);
+  if (!entry) {
+    entry = { state: "loading", template: null };
+    modelCache.set(name, entry);
+    gltfLoader = gltfLoader || new GLTFLoader();
+    gltfLoader.load(path, gltf => {
+      const root = gltf.scene;
+      // Taille et position normalisées : même hauteur pour toutes les
+      // figurines, centrées sur la case, posées sur le socle.
+      root.updateMatrixWorld(true);
+      const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
+      const scale = Math.min(MODEL_HEIGHT / Math.max(size.y, 1e-6), MODEL_FOOTPRINT / Math.max(size.x, size.z, 1e-6));
+      root.scale.multiplyScalar(scale);
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      const center = box.getCenter(new THREE.Vector3());
+      root.position.x -= center.x; root.position.z -= center.z; root.position.y -= box.min.y;
+      root.traverse(node => {
+        if (!node.isMesh) return;
+        node.castShadow = true; node.receiveShadow = true;
+        node.raycast = () => {};            // clic : c'est le socle qui compte (plus rapide)
+        SHARED_GEOS.add(node.geometry);
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach(m => {
+          // Sans reflets d'environnement, un métal très « métallique » paraît noir.
+          if (m.metalness !== undefined && m.metalness > 0.4) m.metalness = 0.35;
+          if (m.map) {
+            m.map.userData.cached = true;
+            m.map.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
+          }
+        });
+      });
+      const wrap = new THREE.Group();
+      wrap.add(root);
+      entry.template = wrap;
+      entry.state = "ok";
+      if (args && running) { buildPieces(); invalidate(); }
+    }, undefined, error => {
+      console.warn(`Modèle 3D introuvable ou illisible : ${path}`, error);
+      entry.state = "failed";
+    });
+  }
+  return entry.state === "ok" ? entry.template : null;
+}
+// Copie d'une figurine : géométrie et texture partagées, matériaux propres
+// (pour griser, rendre transparent ou faire disparaître une seule pièce).
+function figurine(template, p) {
+  const fig = template.clone(true);
+  fig.traverse(node => {
+    if (!node.isMesh) return;
+    const one = m => {
+      const c = m.clone();
+      c.userData = {};
+      if (p.dimmed) c.color = new THREE.Color("#9ca3af");
+      if (p.invisible) { c.transparent = true; c.opacity = 0.6; }
+      return c;
+    };
+    node.material = Array.isArray(node.material) ? node.material.map(one) : one(node.material);
+  });
+  return fig;
 }
 
 // ------------------------------------------------------------
@@ -415,6 +496,7 @@ function buildSharedGeometries() {
     shaft: shareGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.45, 6).rotateX(Math.PI / 2)),
     tip: shareGeo(new THREE.ConeGeometry(0.05, 0.12, 8).rotateX(Math.PI / 2).translate(0, 0, 0.28)),
     bar: shareGeo(new THREE.BoxGeometry(0.85, 0.03, 0.12)),
+    hitBox: shareGeo(new THREE.CylinderGeometry(0.45, 0.45, MODEL_HEIGHT + 0.1, 8).translate(0, (MODEL_HEIGHT + 0.1) / 2, 0)),
   };
   G.flag.setIndex([0, 1, 2]);
   G.flag.computeVertexNormals();
@@ -835,7 +917,32 @@ function makeToken(p, selected) {
   const ring = selected ? "#facc15" : (p.dimmed ? "#9ca3af" : colors.fill);
   const group = new THREE.Group();
   group.userData.pieceId = p.id;
-  if (p.kind === "unit") {
+  const model = p.kind === "unit" ? unitModel(p.name) : null;
+  if (model) {
+    const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
+    pedestal.position.y = 0.05;
+    pedestal.castShadow = true; pedestal.receiveShadow = true;
+    group.add(pedestal);
+    // Zone de clic invisible autour de la figurine.
+    const hit = new THREE.Mesh(G.hitBox, HIT_MAT);
+    group.add(hit);
+    const fig = figurine(model, p);
+    fig.position.y = 0.1;
+    // Chaque camp regarde vers l'adversaire.
+    fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5;
+    group.add(fig);
+    group.userData.bob = fig;
+    if (p.pf !== null && p.pf !== undefined) {
+      const status = pieceStatus(p, false);
+      const label = textSprite([
+        { text: `${p.name} · ${pfNumber(p.pf)} PF`, color: "#ffffff", size: 15 },
+      ].concat(status ? [{ text: status, color: "#fde68a", size: 12 }] : []), {
+        bg: "rgba(12,18,28,0.82)", border: ring, height: status ? 0.5 : 0.28, anchorBottom: true, pad: 6,
+      });
+      label.position.y = 0.1 + MODEL_HEIGHT + 0.08;
+      group.add(label);
+    }
+  } else if (p.kind === "unit") {
     const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
     pedestal.position.y = 0.05;
     pedestal.castShadow = true; pedestal.receiveShadow = true;
@@ -917,6 +1024,7 @@ const _v = new THREE.Vector3();
 function orientBillboards(now) {
   const cam = camera.position;
   const visit = obj => {
+    if (obj.userData.bob) obj.userData.bob.position.y = 0.1 + (obj.userData.selected ? 0.06 + 0.05 * Math.sin(now / 220) : 0);
     const stand = obj.userData.stand;
     if (!stand) return;
     obj.getWorldPosition(_v);
