@@ -133,6 +133,7 @@ const UNIT_MODELS = {
 };
 const MODEL_HEIGHT = 1.05;       // hauteur de la figurine (une case fait ~1,9 de large)
 const MODEL_FOOTPRINT = 0.9;     // largeur maximale au sol
+const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des médaillons
 const modelCache = new Map();    // nom de l'unité -> { state, template }
 let gltfLoader = null;
 function unitModel(name) {
@@ -921,6 +922,8 @@ function makeToken(p, selected) {
   if (model) {
     const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
     pedestal.position.y = 0.05;
+    pedestal.scale.set(PEDESTAL_SCALE, 1, PEDESTAL_SCALE);   // socle réduit sous les figurines
+    group.userData.smallBase = true;
     pedestal.castShadow = true; pedestal.receiveShadow = true;
     group.add(pedestal);
     // Zone de clic invisible autour de la figurine.
@@ -996,6 +999,7 @@ function makeToken(p, selected) {
   if (selected) {
     const sel = new THREE.Mesh(G.selRing, new THREE.MeshBasicMaterial({ color: "#facc15" }));
     sel.position.y = 0.03;
+    if (group.userData.smallBase) sel.scale.set(PEDESTAL_SCALE + 0.1, 1, PEDESTAL_SCALE + 0.1);
     group.add(sel);
     group.userData.selected = true;
   }
