@@ -124,18 +124,52 @@ function clearGroup(group) {
 }
 
 // ------------------------------------------------------------
-// MODÈLES 3D DES UNITÉS (fichiers .glb)
-// Une unité qui a un modèle est dessinée en figurine sur son socle aux
-// couleurs de la faction ; sans modèle (ou en attendant qu'il charge),
-// elle garde son médaillon illustré.
+// MODÈLES 3D DES UNITÉS ET BÂTIMENTS (fichiers .glb), par faction
+// Une pièce qui a un modèle est dessinée en figurine sur un socle aux
+// couleurs de la faction ; sans modèle (ou si le fichier manque), elle
+// garde son médaillon (unité) ou son bloc illustré (bâtiment).
+// height : hauteur de la figurine ; footprint : largeur maximale au sol
+// (une case fait ~1,9 de large).
 // ------------------------------------------------------------
-const UNIT_MODELS = {
-  "Guerrier": "assets/units/dn_guerrier.glb",
-};
-const MODEL_HEIGHT = 1.05;       // hauteur de la figurine (une case fait ~1,9 de large)
-const MODEL_FOOTPRINT = 0.9;     // largeur maximale au sol
+const MODEL_HEIGHT = 1.05;       // hauteur de référence d'une unité
 const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des médaillons
-const modelCache = new Map();    // nom de l'unité -> { state, template }
+const DERNIERS_NES = 2;
+const unitSpec = (file, height = MODEL_HEIGHT, footprint = 0.9) => ({ path: `assets/units/${file}.glb`, height, footprint });
+const buildingSpec = (file, height = 1.2, footprint = 1.5) => ({ path: `assets/units/${file}.glb`, height, footprint });
+const MODELS = {
+  [DERNIERS_NES]: {
+    "Ouvrier": unitSpec("dn_ouvrier", 0.85, 0.8),
+    "Guerrier": unitSpec("dn_guerrier"),
+    "Archer": unitSpec("dn_archer"),
+    "Chevalier": unitSpec("dn_chevalier", 1.15, 1.1),
+    "Roi Théobald": unitSpec("dn_roi_theobald", 1.2, 1.1),
+    "Catapulte": unitSpec("dn_catapulte", 0.95, 1.2),
+    "Catapulte de l'enfer": unitSpec("dn_catapulte_enfer", 1.0, 1.25),
+    "Dirigeable": unitSpec("dn_dirigeable", 1.2, 1.4),
+    "Griffon": unitSpec("dn_griffon", 1.15, 1.25),
+    // La base grandit avec son niveau : Colonie, Ville, Forteresse.
+    "Colonie": buildingSpec("dn_colonie", 1.1, 1.45),
+    "Ville": buildingSpec("dn_colonie", 1.3, 1.6),
+    "Forteresse": buildingSpec("dn_colonie", 1.5, 1.75),
+    "Caserne": buildingSpec("dn_caserne"),
+    "Forge": buildingSpec("dn_forge"),
+    "Écurie": buildingSpec("dn_ecurie"),
+    "Archerie": buildingSpec("dn_archerie"),
+    "Atelier de siège": buildingSpec("dn_atelier_siege"),
+    "Réserve naturelle": buildingSpec("dn_reserve_naturelle"),
+  },
+};
+function modelSpec(p) {
+  const table = MODELS[p.faction];
+  return (table && table[p.name]) || null;
+}
+// Chargement anticipé des modèles des factions présentes sur le plateau :
+// une pièce qui vient d'être construite apparaît directement en figurine.
+function preloadModels(a) {
+  const factions = new Set((a.entities || []).map(e => e.faction));
+  factions.forEach(f => Object.values(MODELS[f] || {}).forEach(loadModel));
+}
+const modelCache = new Map();    // fichier -> { state, template, width }
 let gltfLoader = null;
 // Reflets d'un « studio » neutre, pour les figurines seulement : sans eux,
 // les matériaux métalliques des modèles paraissent noirs.
@@ -150,13 +184,14 @@ function modelEnvironment() {
   }
   return modelEnv;
 }
-function unitModel(name) {
-  const path = UNIT_MODELS[name];
-  if (!path) return null;
-  let entry = modelCache.get(name);
+// Modèle chargé une fois par fichier, ramené à une hauteur de 1, centré et
+// posé au sol ; chaque pièce l'agrandit ensuite selon sa fiche (modelScale).
+function loadModel(spec) {
+  const path = spec.path;
+  let entry = modelCache.get(path);
   if (!entry) {
-    entry = { state: "loading", template: null };
-    modelCache.set(name, entry);
+    entry = { state: "loading", template: null, width: 1 };
+    modelCache.set(path, entry);
     gltfLoader = gltfLoader || new GLTFLoader();
     gltfLoader.load(path, gltf => {
       const root = gltf.scene;
@@ -164,8 +199,9 @@ function unitModel(name) {
       // figurines, centrées sur la case, posées sur le socle.
       root.updateMatrixWorld(true);
       const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
-      const scale = Math.min(MODEL_HEIGHT / Math.max(size.y, 1e-6), MODEL_FOOTPRINT / Math.max(size.x, size.z, 1e-6));
+      const scale = 1 / Math.max(size.y, 1e-6);
       root.scale.multiplyScalar(scale);
+      entry.width = Math.max(size.x, size.z) * scale;
       root.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(root);
       const center = box.getCenter(new THREE.Vector3());
@@ -204,9 +240,16 @@ function unitModel(name) {
   }
   return entry.state === "ok" ? entry.template : null;
 }
-function modelPending(name) {
-  const entry = modelCache.get(name);
+function modelPending(spec) {
+  const entry = modelCache.get(spec.path);
   return !!entry && entry.state === "loading";
+}
+// Agrandissement d'une figurine : la hauteur voulue, sans dépasser la
+// largeur permise au sol.
+function modelScale(spec) {
+  const entry = modelCache.get(spec.path);
+  const width = entry ? entry.width : 1;
+  return Math.min(spec.height, spec.footprint / Math.max(width, 1e-6));
 }
 // Copie d'une figurine : géométrie et texture partagées, matériaux propres
 // (pour griser, rendre transparent ou faire disparaître une seule pièce).
@@ -697,7 +740,8 @@ function buildScene() {
   scene.add(hoverRing);
 
   // Texture du plateau illustré.
-  new THREE.TextureLoader().load(BG.href, tex => {
+  new THREE.TextureLoader().load(BG.href, loaded => {
+    const tex = boostBoardImage(loaded);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     tex.userData.cached = true;
@@ -716,6 +760,27 @@ function buildScene() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
 }
 
+// Image du plateau un peu plus lumineuse et contrastée en 3D (l'éclairage
+// de la scène, qui éclaire aussi les figurines, reste inchangé).
+const BOARD_BRIGHTNESS = 1.1;
+const BOARD_CONTRAST = 1.12;
+function boostBoardImage(texture) {
+  try {
+    const img = texture.image;
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext("2d");
+    if (!("filter" in ctx)) return texture;          // navigateur sans filtres : image telle quelle
+    ctx.filter = `brightness(${BOARD_BRIGHTNESS}) contrast(${BOARD_CONTRAST})`;
+    ctx.drawImage(img, 0, 0);
+    texture.dispose();
+    return new THREE.CanvasTexture(canvas);
+  } catch (e) {
+    console.warn(e);
+    return texture;
+  }
+}
 function applyBoardTexture() {
   if (!boardTexture) return;
   invalidate();
@@ -982,9 +1047,49 @@ function makeToken(p, selected) {
   const ring = selected ? "#facc15" : (p.dimmed ? "#9ca3af" : colors.fill);
   const group = new THREE.Group();
   group.userData.pieceId = p.id;
-  const model = p.kind === "unit" ? unitModel(p.name) : null;
-  const waiting = !model && p.kind === "unit" && modelPending(p.name);
-  if (model || waiting) {
+  const spec = modelSpec(p);
+  const model = spec ? loadModel(spec) : null;
+  const waiting = !!spec && !model && modelPending(spec);
+  if ((model || waiting) && p.kind !== "unit") {
+    // Bâtiment ou base en figurine, sur un large socle aux couleurs de la faction.
+    const isBase = p.kind === "base" || p.hero;
+    const plate = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
+    plate.position.y = 0.02;
+    plate.scale.set(1.2, 0.4, 1.2);
+    group.userData.bigBase = true;
+    plate.castShadow = true; plate.receiveShadow = true;
+    group.add(plate);
+    const k = model ? modelScale(spec) : spec.height;
+    const hit = new THREE.Mesh(G.hitBox, HIT_MAT);
+    hit.scale.set(1.7, k / MODEL_HEIGHT, 1.7);
+    group.add(hit);
+    if (model) {
+      const fig = figurine(model, p);
+      fig.scale.setScalar(k);
+      fig.position.y = 0.06;
+      fig.rotation.y = p.owner === 0 ? 0 : Math.PI;
+      group.add(fig);
+    }
+    if (isBase) {
+      // Mât et fanion aux couleurs de la faction, au bord de la case.
+      const pole = new THREE.Mesh(G.pole, new THREE.MeshStandardMaterial({ color: "#d6c08a", metalness: 0.6, roughness: 0.3 }));
+      pole.position.set(0.66, 0.31, -0.5);
+      pole.castShadow = true;
+      const flag = new THREE.Mesh(G.flag, new THREE.MeshStandardMaterial({ color: colors.fill, side: THREE.DoubleSide }));
+      flag.position.set(0.665, 0.55, -0.5);
+      flag.castShadow = true;
+      group.add(pole, flag);
+      group.userData.flag = flag;
+    }
+    const status = pieceStatus(p, true);
+    const label = textSprite([
+      { text: `${p.name} · ${pfNumber(p.pf)} PF`, color: "#ffffff", size: 15 },
+    ].concat(status ? [{ text: status, color: "#fde68a", size: 12 }] : []), {
+      bg: "rgba(12,18,28,0.82)", border: ring, height: status ? 0.5 : 0.28, anchorBottom: true, pad: 6,
+    });
+    label.position.y = 0.06 + k + 0.1;
+    group.add(label);
+  } else if (model || waiting) {
     const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
     pedestal.position.y = 0.05;
     pedestal.scale.set(PEDESTAL_SCALE, 1, PEDESTAL_SCALE);   // socle réduit sous les figurines
@@ -996,8 +1101,10 @@ function makeToken(p, selected) {
     group.add(hit);
     // Modèle pas encore chargé : socle seul, la figurine arrive juste après
     // (plutôt qu'un médaillon plat qui serait aussitôt remplacé).
+    const k = model ? modelScale(spec) : spec.height;
     if (model) {
       const fig = figurine(model, p);
+      fig.scale.setScalar(k);
       fig.position.y = 0.1;
       // Chaque camp regarde vers l'adversaire.
       fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5;
@@ -1011,7 +1118,7 @@ function makeToken(p, selected) {
       ].concat(status ? [{ text: status, color: "#fde68a", size: 12 }] : []), {
         bg: "rgba(12,18,28,0.82)", border: ring, height: status ? 0.5 : 0.28, anchorBottom: true, pad: 6,
       });
-      label.position.y = 0.1 + MODEL_HEIGHT + 0.08;
+      label.position.y = 0.1 + k + 0.08;
       group.add(label);
     }
   } else if (p.kind === "unit") {
@@ -1069,6 +1176,7 @@ function makeToken(p, selected) {
     const sel = new THREE.Mesh(G.selRing, new THREE.MeshBasicMaterial({ color: "#facc15" }));
     sel.position.y = 0.03;
     if (group.userData.smallBase) sel.scale.set(PEDESTAL_SCALE + 0.1, 1, PEDESTAL_SCALE + 0.1);
+    if (group.userData.bigBase) { sel.scale.set(1.2, 1, 1.2); sel.position.y = 0.06; }
     group.add(sel);
     group.userData.selected = true;
   }
@@ -2057,7 +2165,7 @@ export function init(container, sharedApi) {
   buildScene();
   // Modèles chargés dès l'ouverture de la 3D : une unité qui vient d'être
   // construite apparaît directement en figurine.
-  Object.keys(UNIT_MODELS).forEach(unitModel);
+  if (args) preloadModels(args);
 }
 
 export function show() {
@@ -2088,6 +2196,7 @@ export function render(newArgs) {
     else { const c = parseKey(hovered); try { setInfo(describeCell(c[0], c[1])); } catch (e) { setInfo("Clique sur une case ou une pièce."); } }
   }
   args = newArgs;
+  preloadModels(args);
   host.classList.toggle("locked", locked);
   show();
   buildBoard(args);
