@@ -8,3 +8,6 @@ journaux/
 # Secrets et bilans locaux de l'adversaire Claude
 .streamlit/secrets.toml
 rapports_claude/
+
+# Modèles 3D d'origine (trop lourds) : seules les versions allégées vont dans le dépôt
+*_meshy.glb

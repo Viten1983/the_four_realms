@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const SQRT3 = Math.sqrt(3);
 // Image du plateau, calée sur la grille (voir BACKGROUND dans index.html).
@@ -129,13 +130,26 @@ function clearGroup(group) {
 // elle garde son médaillon illustré.
 // ------------------------------------------------------------
 const UNIT_MODELS = {
-  "Guerrier": "assets/units/test_guerrier.glb",
+  "Guerrier": "assets/units/dn_guerrier.glb",
 };
 const MODEL_HEIGHT = 1.05;       // hauteur de la figurine (une case fait ~1,9 de large)
 const MODEL_FOOTPRINT = 0.9;     // largeur maximale au sol
 const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des médaillons
 const modelCache = new Map();    // nom de l'unité -> { state, template }
 let gltfLoader = null;
+// Reflets d'un « studio » neutre, pour les figurines seulement : sans eux,
+// les matériaux métalliques des modèles paraissent noirs.
+let modelEnv = null;
+function modelEnvironment() {
+  if (!modelEnv && renderer) {
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      modelEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    } catch (e) { console.warn(e); modelEnv = null; }
+  }
+  return modelEnv;
+}
 function unitModel(name) {
   const path = UNIT_MODELS[name];
   if (!path) return null;
@@ -163,8 +177,14 @@ function unitModel(name) {
         SHARED_GEOS.add(node.geometry);
         const mats = Array.isArray(node.material) ? node.material : [node.material];
         mats.forEach(m => {
-          // Sans reflets d'environnement, un métal très « métallique » paraît noir.
-          if (m.metalness !== undefined && m.metalness > 0.4) m.metalness = 0.35;
+          const env = modelEnvironment();
+          if (env && m.isMeshStandardMaterial) {
+            m.envMap = env;
+            m.envMapIntensity = 0.9;
+          } else if (m.metalness !== undefined && m.metalness > 0.4) {
+            // Sans reflets d'environnement, un métal très « métallique » paraît noir.
+            m.metalness = 0.35;
+          }
           if (m.map) {
             m.map.userData.cached = true;
             m.map.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
