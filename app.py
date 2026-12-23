@@ -1622,7 +1622,9 @@ def recruit(g, owner, producer_id, name, positions):
             )  
   
     count = g["players"][owner]["units_built"].get(name, 0)  
-    if count + batch > data["limit"]:  
+    # Le dernier lot reste recrutable (ex. meute de 2 tigres quand il
+    # n'en reste qu'un sous la limite).
+    if count >= data["limit"]:  
         raise ValueError("Limite d'unités atteinte.")  
   
     gold_cost, mana_cost = placement_cost(  
@@ -4980,12 +4982,28 @@ def render_build_controls(g, view, local=False, on_board=False):
                             f"Construites : {built_count}/{data['limit']} · "
                             f"Disponibles : {remaining_count}"
                         )
+                        # Bouton grisé : la raison est écrite juste au-dessus.
+                        missing_gold = recruit_cost - view["players"][owner]["gold"]
+                        missing_mana = data["mana"] - view["players"][owner]["mana"]
+                        if remaining_count <= 0:
+                            st.caption(f"⛔ Limite atteinte : plus de {name} à recruter.")
+                        elif missing_gold > 0 or missing_mana > 0:
+                            st.caption(
+                                f"⛔ Il faut {recruit_cost} or"
+                                + (f" et {data['mana']} mana" if data["mana"] else "")
+                                + (" pour la meute de 2 tigres" if batch > 1 and name == "Tigre des forêts" else "")
+                                + f" (tu as {view['players'][owner]['gold']} or"
+                                + (f" et {view['players'][owner]['mana']} mana" if data["mana"] else "")
+                                + ")."
+                            )
   
                         if st.button(  
                             f"Recruter : {name}",  
                             key=f"{prefix}_choose_recruit_{source['id']}_{name}",  
                             disabled=(
-                                remaining_count < recruitment_batch(view, owner, name)
+                                # Le dernier lot reste recrutable (ex. meute de
+                                # 2 tigres quand il n'en reste qu'un).
+                                remaining_count <= 0
                                 or not can_pay(view, owner, recruit_cost, data["mana"])
                             ),
                             type=(  
