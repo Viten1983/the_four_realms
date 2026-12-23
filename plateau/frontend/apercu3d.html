@@ -60,7 +60,7 @@
       ["Colonie", building("dn_colonie", 1.1, 1.45), "plain"],
       ["Ville", building("dn_colonie", 1.3, 1.6), "plain"],
       ["Forteresse", building("dn_colonie", 1.5, 1.75), "plain"],
-      ["Caserne", building("dn_caserne"), "plain"],
+      ["Caserne", { ...building("dn_caserne"), floor: "#b0905f" }, "plain"],
       ["Forge", building("dn_forge"), "plain"],
       ["Écurie", building("dn_ecurie"), "plain"],
       ["Archerie", building("dn_archerie"), "forest"],
@@ -199,7 +199,7 @@
           });
           const wrap = new THREE.Group();
           wrap.add(root);
-          resolve({ template: wrap, width: Math.max(size.x, size.z) * k });
+          resolve({ template: wrap, width: Math.max(size.x, size.z) * k, sx: size.x * k, sz: size.z * k });
         }, undefined, reject)));
       }
       return cache.get(file);
@@ -217,13 +217,35 @@
       group.add(pedestal);
       scene.add(group);
       focus.push([name, group.position.clone(), spec.height]);
-      loadModel(spec.file).then(({ template, width }) => {
+      loadModel(spec.file).then(({ template, width, sx, sz }) => {
         const fig = template.clone(true);
         const s = Math.min(spec.height, spec.footprint / Math.max(width, 1e-6));
         fig.scale.setScalar(s);
         fig.position.y = 0.1;
         fig.rotation.y = -Math.PI / 6;
         group.add(fig);
+        if (spec.floor) {
+          // Même sol de sable que dans le jeu (board3d.js).
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 128;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = spec.floor; ctx.fillRect(0, 0, 128, 128);
+          const base = new THREE.Color(spec.floor);
+          for (let n = 0; n < 2600; n++) {
+            ctx.fillStyle = `#${base.clone().offsetHSL(0, 0, (Math.random() - 0.5) * 0.12).getHexString()}`;
+            ctx.fillRect(Math.random() * 128, Math.random() * 128, 1.5, 1.5);
+          }
+          const tex = new THREE.CanvasTexture(canvas);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+          tex.repeat.set(3, 3);
+          const floor = new THREE.Mesh(new THREE.BoxGeometry(sx * s * 0.94, 0.01, sz * s * 0.94),
+            new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 }));
+          floor.position.y = 0.1 + 0.005;
+          floor.rotation.y = fig.rotation.y;
+          floor.receiveShadow = true;
+          group.add(floor);
+        }
         const tag = label(name);
         tag.position.y = 0.1 + spec.height + 0.45;
         group.add(tag);

@@ -151,7 +151,8 @@ const MODELS = {
     "Colonie": buildingSpec("dn_colonie", 1.1, 1.45),
     "Ville": buildingSpec("dn_colonie", 1.3, 1.6),
     "Forteresse": buildingSpec("dn_colonie", 1.5, 1.75),
-    "Caserne": buildingSpec("dn_caserne"),
+    // Enclos ouvert : un sol de sable sous les murs (sinon on voit le socle rouge).
+    "Caserne": { ...buildingSpec("dn_caserne"), floor: "#b0905f" },
     "Forge": buildingSpec("dn_forge"),
     "Écurie": buildingSpec("dn_ecurie"),
     "Archerie": buildingSpec("dn_archerie"),
@@ -190,7 +191,7 @@ function loadModel(spec) {
   const path = spec.path;
   let entry = modelCache.get(path);
   if (!entry) {
-    entry = { state: "loading", template: null, width: 1 };
+    entry = { state: "loading", template: null, width: 1, sx: 1, sz: 1 };
     modelCache.set(path, entry);
     gltfLoader = gltfLoader || new GLTFLoader();
     gltfLoader.load(path, gltf => {
@@ -202,6 +203,8 @@ function loadModel(spec) {
       const scale = 1 / Math.max(size.y, 1e-6);
       root.scale.multiplyScalar(scale);
       entry.width = Math.max(size.x, size.z) * scale;
+      entry.sx = size.x * scale;
+      entry.sz = size.z * scale;
       root.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(root);
       const center = box.getCenter(new THREE.Vector3());
@@ -251,6 +254,42 @@ function modelScale(spec) {
   const width = entry ? entry.width : 1;
   return Math.min(spec.height, spec.footprint / Math.max(width, 1e-6));
 }
+// Sol d'un bâtiment ouvert (enclos de la Caserne) : sable grainé, aux
+// dimensions du modèle, juste sous ses murs.
+const floorTextures = new Map();
+function sandTexture(color) {
+  if (!floorTextures.has(color)) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 128, 128);
+    const base = new THREE.Color(color);
+    for (let i = 0; i < 2600; i++) {
+      const shade = base.clone().offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
+      ctx.fillStyle = `#${shade.getHexString()}`;
+      ctx.fillRect(Math.random() * 128, Math.random() * 128, 1.5, 1.5);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    tex.userData.cached = true;
+    floorTextures.set(color, tex);
+  }
+  return floorTextures.get(color);
+}
+function modelFloor(spec, scale) {
+  const entry = modelCache.get(spec.path);
+  if (!spec.floor || !entry || entry.state !== "ok") return null;
+  const geo = new THREE.BoxGeometry(entry.sx * scale * 0.94, 0.01, entry.sz * scale * 0.94);
+  const mat = new THREE.MeshStandardMaterial({ map: sandTexture(spec.floor), roughness: 1, metalness: 0 });
+  const floor = new THREE.Mesh(geo, mat);
+  floor.receiveShadow = true;
+  floor.raycast = () => {};
+  return floor;
+}
+
 // Copie d'une figurine : géométrie et texture partagées, matériaux propres
 // (pour griser, rendre transparent ou faire disparaître une seule pièce).
 function figurine(template, p) {
@@ -1069,6 +1108,12 @@ function makeToken(p, selected) {
       fig.position.y = 0.06;
       fig.rotation.y = p.owner === 0 ? 0 : Math.PI;
       group.add(fig);
+      const floor = modelFloor(spec, k);
+      if (floor) {
+        floor.position.y = 0.06 + 0.005;
+        floor.rotation.y = fig.rotation.y;
+        group.add(floor);
+      }
     }
     if (isBase) {
       // Mât et fanion aux couleurs de la faction, au bord de la case.
