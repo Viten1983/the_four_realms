@@ -16490,9 +16490,9 @@ def render_home():
         if unsupported:
             st.info("Astra est actuellement limité aux Exilés contre les Déferlants.")
         if st.button("⚔️ Lancer la partie contre l'IA", type="primary", disabled=same or unsupported, key="ai_home_start"):
-            # L'IA joue en haut du plateau (siège 0), toi en bas (siège 1).
-            bundle = new_bundle(1 if human_first else 0, 0, int(minutes), mode, (theirs, mine))
-            bundle["ai"] = {"seat": 0, "level": level, "mcts": bool(mcts), "claude": brain == "claude"}
+            # Toi en haut du plateau (siège 0), l'IA en bas (siège 1).
+            bundle = new_bundle(0 if human_first else 1, 0, int(minutes), mode, (mine, theirs))
+            bundle["ai"] = {"seat": 1, "level": level, "mcts": bool(mcts), "claude": brain == "claude"}
             reset_session(bundle)
             st.rerun()
     _lw_ai_previous_render_home()
