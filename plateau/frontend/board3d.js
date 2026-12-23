@@ -12,7 +12,10 @@ const SQRT3 = Math.sqrt(3);
 // Image du plateau, calée sur la grille (voir BACKGROUND dans index.html).
 const BG = { href: "assets/plateau.jpg", width: 4096, height: 3072, radius: 104, a1x: 155.5, a1y: 89.5 };
 const TILE_R = 0.965;            // rayon d'une case (un petit joint entre les cases)
-const HEIGHTS = { sea: 0.05, plain: 0.2, forest: 0.24, mountain: 0.55, gold: 0.27, mana: 0.3 };
+// Plateau plat : toutes les cases au même niveau (pas d'étages) ; le relief
+// vient des montagnes modelées par-dessus et des arbres.
+const BOARD_Y = 0.2;
+const HEIGHTS = { sea: BOARD_Y, plain: BOARD_Y, forest: BOARD_Y, mountain: BOARD_Y, gold: BOARD_Y, mana: BOARD_Y };
 const TERRAIN_COLORS = {
   plain: ["#9dbd62", "#5b6e3c"], forest: ["#3f7a3a", "#1f4220"], mountain: ["#9a8f7c", "#4f483f"],
   sea: ["#3d95c6", "#1b5a82"], gold: ["#d6a94e", "#8a5a00"], mana: ["#5e3a2e", "#3a211b"],
@@ -957,19 +960,17 @@ function buildBoard(a) {
   const imgW = BG.width * K, imgH = BG.height * K;
   boardCenter = new THREE.Vector3(imgX0 + imgW / 2, 0, imgZ0 + imgH / 2);
 
-  // Table, cadre en bois et dessous du plateau.
+  // Table, socle du plateau, cadre en bois et image hors des cases (mer,
+  // sable) au niveau des cases : le bord du plateau est net, sans marche.
   const table = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), new THREE.MeshStandardMaterial({ color: "#2b1f14", roughness: 0.95 }));
   table.rotation.x = -Math.PI / 2; table.position.set(boardCenter.x, -0.45, boardCenter.z);
   table.receiveShadow = true;
   boardGroup.add(table);
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(imgW + 1.6, 0.45, imgH + 1.6), new THREE.MeshStandardMaterial({ color: "#5a3d22", roughness: 0.7 }));
-  frame.position.set(boardCenter.x, -0.225, boardCenter.z);
-  frame.receiveShadow = true; frame.castShadow = true;
-  boardGroup.add(frame);
+  buildFrame(imgW, imgH);
   const underMat = new THREE.MeshStandardMaterial({ color: "#1b3550", roughness: 0.9 });
   topMaterials.push(underMat);
   const under = new THREE.Mesh(new THREE.PlaneGeometry(imgW, imgH), underMat);
-  under.rotation.x = -Math.PI / 2; under.position.set(boardCenter.x, 0.002, boardCenter.z);
+  under.rotation.x = -Math.PI / 2; under.position.set(boardCenter.x, BOARD_Y - 0.004, boardCenter.z);
   under.receiveShadow = true;
   boardGroup.add(under);
 
@@ -983,7 +984,7 @@ function buildBoard(a) {
   }
   applyBoardTexture();
 
-  const props = { trunks: [], leaves: [], leaves2: [], rocks: [], snow: [], gold: [], mana: [] };
+  const props = { trunks: [], leaves: [], leaves2: [] };
   const merged = {};
   const dummy = new THREE.Object3D();
   for (const [q, r] of a.cells) {
@@ -1029,17 +1030,6 @@ function buildBoard(a) {
         const tx = x + Math.cos(ang) * d, tz = z + Math.sin(ang) * d;
         props.trunks.push([tx, h, tz, s]); props.leaves.push([tx, h, tz, s]); props.leaves2.push([tx, h, tz, s]);
       }
-    } else if (kind === "mountain") {
-      props.rocks.push([x - 0.12, h, z - 0.08, 1, rand(q, r, 1)]);
-      props.snow.push([x - 0.12, h, z - 0.08, 1]);
-      props.rocks.push([x + 0.38, h, z + 0.25, 0.55, rand(q, r, 2)]);
-      props.snow.push([x + 0.38, h, z + 0.25, 0.55]);
-    } else if (resource) {
-      const n = Math.max(1, Math.min(4, resource[1]));
-      for (let i = 0; i < n; i++) {
-        const px = x + (i - (n - 1) / 2) * 0.2, pz = z - 0.64;
-        (resource[0] === "gold" ? props.gold : props.mana).push([px, h, pz, 1, rand(q, r, i)]);
-      }
     }
   }
 
@@ -1073,14 +1063,7 @@ function buildBoard(a) {
   instanced(trunkGeo, new THREE.MeshStandardMaterial({ color: "#5b3a1e" }), props.trunks, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); d.rotation.set(0, 0, 0); });
   instanced(leafGeo, new THREE.MeshStandardMaterial({ color: "#2f6b32", flatShading: true }), props.leaves, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); });
   instanced(leaf2Geo, new THREE.MeshStandardMaterial({ color: "#3f8a45", flatShading: true }), props.leaves2, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); });
-  const rockGeo = new THREE.ConeGeometry(0.5, 0.75, 6).translate(0, 0.375, 0);
-  const snowGeo = new THREE.ConeGeometry(0.17, 0.25, 6).translate(0, 0.625, 0);
-  instanced(rockGeo, new THREE.MeshStandardMaterial({ color: "#8a8174", flatShading: true, roughness: 0.95 }), props.rocks, (d, [x, y, z, s, rr]) => { d.position.set(x, y, z); d.scale.set(s, s * (0.9 + rr * 0.4), s); d.rotation.set(0, rr * 3, 0); });
-  instanced(snowGeo, new THREE.MeshStandardMaterial({ color: "#f4f7fb", flatShading: true }), props.snow, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.set(s, s, s); d.rotation.set(0, 0, 0); });
-  const nuggetGeo = new THREE.DodecahedronGeometry(0.075, 0).translate(0, 0.06, 0);
-  instanced(nuggetGeo, new THREE.MeshStandardMaterial({ color: "#ffcf3f", metalness: 0.85, roughness: 0.3, emissive: "#5a3d00", emissiveIntensity: 0.4 }), props.gold, (d, [x, y, z, s, rr]) => { d.position.set(x, y, z); d.rotation.set(rr * 2, rr * 5, rr); d.scale.setScalar(s); });
-  const crystalGeo = new THREE.OctahedronGeometry(0.07, 0).scale(1, 1.8, 1).translate(0, 0.13, 0);
-  instanced(crystalGeo, new THREE.MeshStandardMaterial({ color: "#ff8a2a", emissive: "#ff5a00", emissiveIntensity: 0.9, roughness: 0.25, transparent: true, opacity: 0.92 }), props.mana, (d, [x, y, z, s, rr]) => { d.position.set(x, y, z); d.rotation.set(0, rr * 4, (rr - 0.5) * 0.4); d.scale.setScalar(s); });
+  buildMountains(a);
 
   // Sans image : la ligne noire en pointillés (A17 → Y1) qui partage le plateau.
   if (textureFailed) {
@@ -1089,6 +1072,263 @@ function buildBoard(a) {
     line.computeLineDistances();
     boardGroup.add(line);
   }
+}
+
+// ------------------------------------------------------------
+// CADRE EN BOIS
+// ------------------------------------------------------------
+function woodTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512; canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#6a4426";
+  ctx.fillRect(0, 0, 512, 64);
+  for (let i = 0; i < 70; i++) {
+    const y = rand(i, 3, 1) * 64, w = 0.6 + rand(i, 5, 2) * 2.2;
+    ctx.strokeStyle = rand(i, 7, 3) > 0.5 ? "rgba(40,22,10,0.35)" : "rgba(150,105,60,0.25)";
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    for (let x = 0; x <= 512; x += 32) ctx.lineTo(x, y + Math.sin(x / 60 + i) * 2.5 * rand(i, 9, 4));
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function buildFrame(imgW, imgH) {
+  const cx = boardCenter.x, cz = boardCenter.z;
+  // Socle sous l'image : ses flancs ne se voient pas (le cadre les cache).
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(imgW, BOARD_Y + 0.44, imgH), new THREE.MeshStandardMaterial({ color: "#3b2716", roughness: 0.9 }));
+  slab.position.set(cx, (BOARD_Y - 0.006 - 0.45) / 2 + 0.0, cz);
+  slab.receiveShadow = true;
+  boardGroup.add(slab);
+  // Cadre : quatre baguettes de bois un peu plus hautes que le plateau,
+  // avec un liseré doré côté cases.
+  const W = 0.75, top = BOARD_Y + 0.16, bottom = -0.45, H = top - bottom;
+  const wood = woodTexture();
+  const woodMat = (len) => {
+    const t = wood.clone(); t.needsUpdate = true; t.repeat.set(Math.max(1, len / 6), 1);
+    return new THREE.MeshStandardMaterial({ color: "#ffffff", map: t, roughness: 0.62, metalness: 0.05 });
+  };
+  const trimMat = new THREE.MeshStandardMaterial({ color: "#c9a14a", roughness: 0.35, metalness: 0.75 });
+  const bars = [
+    [imgW + 2 * W, W, cx, cz - imgH / 2 - W / 2],
+    [imgW + 2 * W, W, cx, cz + imgH / 2 + W / 2],
+    [W, imgH, cx - imgW / 2 - W / 2, cz],
+    [W, imgH, cx + imgW / 2 + W / 2, cz],
+  ];
+  for (const [sx, sz, x, z] of bars) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(sx, H, sz), woodMat(Math.max(sx, sz)));
+    if (sz > sx) bar.material.map.rotation = Math.PI / 2;
+    bar.position.set(x, bottom + H / 2, z);
+    bar.castShadow = true; bar.receiveShadow = true;
+    boardGroup.add(bar);
+  }
+  // Liseré doré à l'intérieur du cadre.
+  const t = 0.07, th = 0.05;
+  const trims = [
+    [imgW + 2 * t, t, cx, cz - imgH / 2 - t / 2 + 0.001],
+    [imgW + 2 * t, t, cx, cz + imgH / 2 + t / 2 - 0.001],
+    [t, imgH, cx - imgW / 2 - t / 2 + 0.001, cz],
+    [t, imgH, cx + imgW / 2 + t / 2 - 0.001, cz],
+  ];
+  for (const [sx, sz, x, z] of trims) {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(sx, th, sz), trimMat);
+    trim.position.set(x, top + th / 2 - 0.02, z);
+    boardGroup.add(trim);
+  }
+}
+
+// ------------------------------------------------------------
+// MONTAGNES : un relief modelé (crêtes, éboulis, neiges) posé sur les cases
+// de montagne. Les cases voisines restent plates ; les montagnes voisines
+// forment une seule chaîne, et le cœur de chaque case garde un replat pour
+// la pièce qui s'y tient.
+// ------------------------------------------------------------
+const MOUNTAIN_AMP = 1.35;
+const HEX_NORMALS = [30, 90, 150].map(d => [Math.cos(d * Math.PI / 180), Math.sin(d * Math.PI / 180)]);
+const INRADIUS = SQRT3 / 2;
+
+function hash2(x, y) {
+  let h = (x * 374761393 + y * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+function valueNoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const fx = x - xi, fy = y - yi;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+function ridged(x, y) {
+  let sum = 0, amp = 0.55, f = 1.5, norm = 0;
+  for (let o = 0; o < 4; o++) {
+    const n = 1 - Math.abs(2 * valueNoise(x * f + o * 17.3, y * f - o * 9.1) - 1);
+    sum += amp * n * n; norm += amp;
+    amp *= 0.5; f *= 2.1;
+  }
+  return sum / norm;
+}
+function smooth01(a, b, v) { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+function axialRound(x, z) {
+  const fq = (2 / 3) * x, fr = -x / 3 + (SQRT3 / 3) * z, fs = -fq - fr;
+  let q = Math.round(fq), r = Math.round(fr);
+  const s = Math.round(fs);
+  const dq = Math.abs(q - fq), dr = Math.abs(r - fr), ds = Math.abs(s - fs);
+  if (dq > dr && dq > ds) q = -r - s;
+  else if (dr > ds) r = -q - s;
+  return [q, r];
+}
+
+// Sommets de chaque case de montagne : 2 ou 3 pics placés autour du replat
+// central, de hauteurs différentes.
+function mountainPeaks(q, r) {
+  const c = cellXZ(q, r);
+  const n = 2 + (rand(q, r, 40) > 0.45 ? 1 : 0);
+  const start = rand(q, r, 41) * Math.PI * 2;
+  const peaks = [];
+  for (let i = 0; i < n; i++) {
+    const ang = start + (i / n) * Math.PI * 2 + (rand(q, r, 42 + i) - 0.5) * 0.9;
+    const d = 0.4 + rand(q, r, 50 + i) * 0.18;
+    peaks.push({
+      x: c.x + Math.cos(ang) * d, z: c.z + Math.sin(ang) * d,
+      h: (i === 0 ? 1.0 : 0.62 + rand(q, r, 60 + i) * 0.3) * MOUNTAIN_AMP,
+      w: 0.7 + rand(q, r, 70 + i) * 0.2,
+    });
+  }
+  return peaks;
+}
+const peakCache = new Map();
+function peaksOf(q, r) {
+  const k = keyOf(q, r);
+  if (!peakCache.has(k)) peakCache.set(k, mountainPeaks(q, r));
+  return peakCache.get(k);
+}
+
+function mountainHeight(x, z, isMountain) {
+  const [q0, r0] = axialRound(x, z);
+  let toPlain = Infinity, toCenter = Infinity, peak = 0;
+  for (let dq = -2; dq <= 2; dq++) {
+    for (let dr = Math.max(-2, -dq - 2); dr <= Math.min(2, -dq + 2); dr++) {
+      const q = q0 + dq, r = r0 + dr;
+      const c = cellXZ(q, r);
+      const ox = x - c.x, oz = z - c.z;
+      if (isMountain(q, r)) {
+        toCenter = Math.min(toCenter, Math.hypot(ox, oz));
+        for (const p of peaksOf(q, r)) {
+          // Profil de pic : flancs concaves, pointe aiguë, crêtes bruitées.
+          const d = Math.hypot(x - p.x, z - p.z) / p.w;
+          if (d < 1) peak = Math.max(peak, p.h * Math.pow(1 - d, 1.3));
+        }
+      } else {
+        let d = 0;
+        for (const [nx, nz] of HEX_NORMALS) d = Math.max(d, Math.abs(ox * nx + oz * nz));
+        toPlain = Math.min(toPlain, Math.max(0, d - INRADIUS));
+      }
+    }
+  }
+  const mask = smooth01(0, 0.5, toPlain);
+  if (mask <= 0) return 0;
+  const crest = ridged(x * 1.4, z * 1.4);
+  const scree = valueNoise(x * 9.3, z * 9.3) * 0.05;
+  // Replat au cœur de la case (la pièce s'y pose).
+  const heart = 0.18 + 0.82 * smooth01(0.2, 0.5, toCenter);
+  const massif = 0.22 * MOUNTAIN_AMP * crest * heart;
+  return mask * (Math.max(peak * (0.78 + 0.32 * crest), massif) * heart + scree);
+}
+
+function buildMountains(a) {
+  const mountains = new Set(a.cells.filter(([q, r]) => terrainKind(a.terrain[keyOf(q, r)], a.resources[keyOf(q, r)]) === "mountain").map(([q, r]) => keyOf(q, r)));
+  if (!mountains.size) return;
+  const isMountain = (q, r) => mountains.has(keyOf(q, r));
+  const N = 20;
+  peakCache.clear();
+  const positions = [], uvs = [], index = [];
+  const ids = new Map();
+  const vertex = (x, z) => {
+    const key = `${Math.round(x * 1000)},${Math.round(z * 1000)}`;
+    let id = ids.get(key);
+    if (id === undefined) {
+      id = positions.length / 3;
+      ids.set(key, id);
+      positions.push(x, BOARD_Y + 0.004 + mountainHeight(x, z, isMountain), z);
+      uvs.push((BG.a1x + x * BG.radius) / BG.width, 1 - (BG.a1y + z * BG.radius) / BG.height);
+    }
+    return id;
+  };
+  for (const k of mountains) {
+    const [q, r] = parseKey(k);
+    const c = cellXZ(q, r);
+    for (let s = 0; s < 6; s++) {
+      const a0 = (s * Math.PI) / 3, a1 = ((s + 1) * Math.PI) / 3;
+      const bx = Math.cos(a0), bz = Math.sin(a0), cx = Math.cos(a1), cz = Math.sin(a1);
+      const grid = [];
+      for (let i = 0; i <= N; i++) {
+        grid.push([]);
+        for (let j = 0; j <= N - i; j++) grid[i].push(vertex(c.x + (bx * i + cx * j) / N, c.z + (bz * i + cz * j) / N));
+      }
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N - i; j++) {
+          index.push(grid[i][j], grid[i][j + 1], grid[i + 1][j]);
+          if (j < N - i - 1) index.push(grid[i + 1][j], grid[i][j + 1], grid[i + 1][j + 1]);
+        }
+      }
+    }
+    // Hauteur du replat central : la pièce posée sur la montagne s'y tient.
+    tileTop.set(k, BOARD_Y + 0.004 + mountainHeight(c.x, c.z, isMountain));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
+  // Faces tournées vers le ciel.
+  if (geo.attributes.normal.getY(0) < 0) {
+    for (let i = 0; i < index.length; i += 3) { const t = index[i]; index[i] = index[i + 1]; index[i + 1] = t; }
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+  }
+  // Couleur de la roche (et part de roche par rapport à l'image) par sommet :
+  // le pied garde l'image du plateau, la roche monte, la neige coiffe les
+  // sommets peu pentus.
+  const nor = geo.attributes.normal;
+  const rock = new Float32Array(positions.length / 3 * 4);
+  const dark = new THREE.Color("#5a4d40"), light = new THREE.Color("#a3968a"), snow = new THREE.Color("#eef2f6"), moss = new THREE.Color("#5d6b3a");
+  const col = new THREE.Color();
+  for (let i = 0; i < positions.length / 3; i++) {
+    const x = positions[3 * i], h = positions[3 * i + 1] - BOARD_Y - 0.004, z = positions[3 * i + 2];
+    const ny = nor.getY(i);
+    const n = valueNoise(x * 5.1, z * 5.1), n2 = valueNoise(x * 13.7 + 5, z * 13.7);
+    col.copy(dark).lerp(light, clamp(0.25 + 0.55 * n + 0.3 * (h / MOUNTAIN_AMP), 0, 1));
+    col.lerp(moss, smooth01(0.75, 0.95, ny) * (1 - smooth01(0.1, 0.45, h)) * 0.6);
+    const snowy = smooth01(0.45, 0.56, h / MOUNTAIN_AMP + (n2 - 0.5) * 0.16) * smooth01(0.15, 0.45, ny);
+    col.lerp(snow, snowy);
+    rock[4 * i] = col.r; rock[4 * i + 1] = col.g; rock[4 * i + 2] = col.b;
+    rock[4 * i + 3] = smooth01(0.02, 0.2, h);
+  }
+  geo.setAttribute("aRock", new THREE.BufferAttribute(rock, 4));
+  geo.computeBoundingSphere();
+  const mat = new THREE.MeshStandardMaterial({ color: TERRAIN_COLORS.mountain[0], roughness: 0.93, flatShading: true });
+  mat.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec4 aRock;\nvarying vec4 vRock;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRock = aRock;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec4 vRock;")
+      .replace("#include <map_fragment>", "#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vRock.rgb, vRock.a);");
+  };
+  mat.customProgramCacheKey = () => "lw-mountain";
+  topMaterials.push(mat);
+  if (boardTexture) { mat.map = boardTexture; mat.color.set("#ffffff"); }
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  mesh.userData.tiles = true;
+  boardGroup.add(mesh);
+  tiles.push(mesh);
 }
 
 // ------------------------------------------------------------
