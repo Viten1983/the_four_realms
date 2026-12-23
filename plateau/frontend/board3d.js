@@ -159,6 +159,7 @@ function canvasTexture(signature, size, draw, imagePath) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     draw(ctx, img, canvas.width, canvas.height);
     tex.needsUpdate = true;
+    invalidate(false);
   };
   redraw();
   textureCache.set(signature, tex);
@@ -502,6 +503,7 @@ function buildDom(container) {
     else if (act === "props") {
       showProps = !showProps;
       if (propsGroup) propsGroup.visible = showProps;
+      invalidate();
       btn.classList.toggle("off", !showProps);
       try { sessionStorage.setItem("lw3d_props", showProps ? "1" : "0"); } catch (e) { /* ignoré */ }
     } else if (act === "full") {
@@ -521,8 +523,9 @@ function setInfo(text) { if (info) info.textContent = text; }
 // ------------------------------------------------------------
 function buildScene() {
   renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   stage.insertBefore(renderer.domElement, stage.firstChild);
 
@@ -540,7 +543,7 @@ function buildScene() {
   controls.maxPolarAngle = Math.PI * 0.44;
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
   controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
-  controls.addEventListener("end", saveCamera);
+  controls.addEventListener("end", () => { saveCamera(); invalidate(); });
   controls.addEventListener("change", () => {
     // Le centre de la vue reste au-dessus du plateau.
     const t = controls.target;
@@ -594,10 +597,12 @@ function buildScene() {
   bindPointer();
   if ("ResizeObserver" in window) new ResizeObserver(resize).observe(host);
   window.addEventListener("resize", resize);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
 }
 
 function applyBoardTexture() {
   if (!boardTexture) return;
+  invalidate();
   topMaterials.forEach(m => { m.map = boardTexture; m.color.set("#ffffff"); m.needsUpdate = true; });
 }
 
@@ -615,6 +620,7 @@ function resize() {
   stage.style.height = `${h}px`;
   const w = stage.clientWidth || 900;
   renderer.setSize(w, h, false);
+  invalidate();
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   const total = Math.ceil(host.getBoundingClientRect().height) + 8;
@@ -714,6 +720,7 @@ function buildBoard(a) {
   applyBoardTexture();
 
   const props = { trunks: [], leaves: [], leaves2: [], rocks: [], snow: [], gold: [], mana: [] };
+  const merged = {};
   const dummy = new THREE.Object3D();
   for (const [q, r] of a.cells) {
     const k = keyOf(q, r);
@@ -734,14 +741,20 @@ function buildBoard(a) {
         uv.setXY(i, (BG.a1x + wx * BG.radius) / BG.width, 1 - (BG.a1y + wz * BG.radius) / BG.height);
       }
     }
-    uv.needsUpdate = true;
-    const mesh = new THREE.Mesh(geo, [sideMats[kind], topColorMats[kind], sideMats[kind]]);
-    mesh.position.set(x, 0, z);
-    mesh.receiveShadow = true;
-    mesh.castShadow = kind === "mountain";
-    mesh.userData.cell = [q, r];
-    boardGroup.add(mesh);
-    tiles.push(mesh);
+    // Fusion par terrain (une poignée d'appels de dessin au lieu de 1 200).
+    const bucket = merged[kind] || (merged[kind] = { pos: [], nor: [], uv: [], side: [], top: [], count: 0 });
+    for (let i = 0; i < pos.count; i++) {
+      bucket.pos.push(pos.getX(i) + x, pos.getY(i), pos.getZ(i) + z);
+      bucket.nor.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+      bucket.uv.push(uv.getX(i), uv.getY(i));
+    }
+    const index = geo.index.array;
+    for (const group of geo.groups) {
+      const target = group.materialIndex === 1 ? bucket.top : bucket.side;
+      for (let i = group.start; i < group.start + group.count; i++) target.push(index[i] + bucket.count);
+    }
+    bucket.count += pos.count;
+    geo.dispose();
 
     // Décors 3D.
     if (kind === "forest") {
@@ -764,6 +777,23 @@ function buildBoard(a) {
         (resource[0] === "gold" ? props.gold : props.mana).push([px, h, pz, 1, rand(q, r, i)]);
       }
     }
+  }
+
+  for (const [kind, b] of Object.entries(merged)) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
+    geo.setAttribute("normal", new THREE.Float32BufferAttribute(b.nor, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(b.uv, 2));
+    geo.setIndex(b.side.concat(b.top));
+    geo.addGroup(0, b.side.length, 0);
+    geo.addGroup(b.side.length, b.top.length, 1);
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, [sideMats[kind], topColorMats[kind]]);
+    mesh.receiveShadow = true;
+    mesh.castShadow = kind === "mountain";
+    mesh.userData.tiles = true;
+    boardGroup.add(mesh);
+    tiles.push(mesh);
   }
 
   const instanced = (geo, mat, list, place, castShadow = true) => {
@@ -865,10 +895,12 @@ function makeToken(p, selected) {
   return group;
 }
 
+let anySelected = false;
 function buildPieces() {
   for (const obj of pieceObjs.values()) { pieceLayer.remove(obj); disposeObject(obj); }
   pieceObjs.clear();
   const selectedIds = new Set([args.selected_id, ...(args.selected_ids || [])].filter(v => v !== null && v !== undefined));
+  anySelected = selectedIds.size > 0;
   for (const piece of args.entities || []) {
     const obj = makeToken(piece, selectedIds.has(piece.id));
     obj.position.copy(world(piece.pos));
@@ -943,7 +975,7 @@ function buildHighlights() {
     hlLayer.add(overlayAt(pos, G.hexFill, hlMat("target", "#ef4444", 0.22)));
     hlLayer.add(overlayAt(pos, G.ringOuter, hlMat("targetRing", "#b91c1c", 1), 0.018));
   }
-  if (HL.targetRing) pulsing.push(HL.targetRing, HL.target);
+  if (HL.targetRing && Object.keys(targets).length) pulsing.push(HL.targetRing, HL.target);
 
   // Coûts de construction ou de recrutement sur les cases de placement.
   for (const [k, cost] of Object.entries(args.cell_costs || {})) {
@@ -1092,11 +1124,29 @@ function pickCell(event) {
   raycaster.setFromCamera(ndc, camera);
   const hits = raycaster.intersectObjects([...pieceLayer.children, ...tiles], true);
   for (const hit of hits) {
+    if (hit.object.userData.tiles) {
+      // Cases fusionnées : la case vient du point touché (arrondi hexagonal),
+      // un peu enfoncé dans la face pour ne pas tomber sur la case voisine.
+      const p = hit.point.clone();
+      if (hit.face) p.addScaledVector(hit.face.normal, -0.02);
+      const cell = cellAt(p.x, p.z);
+      if (cell) return cell;
+      continue;
+    }
     let node = hit.object;
     while (node && !node.userData.cell) node = node.parent;
     if (node && node.visible !== false) return node.userData.cell;
   }
   return null;
+}
+function cellAt(x, z) {
+  const fq = (2 / 3) * x, fr = -x / 3 + (SQRT3 / 3) * z, fs = -fq - fr;
+  let q = Math.round(fq), r = Math.round(fr);
+  const s = Math.round(fs);
+  const dq = Math.abs(q - fq), dr = Math.abs(r - fr), ds = Math.abs(s - fs);
+  if (dq > dr && dq > ds) q = -r - s;
+  else if (dr > ds) r = -q - s;
+  return tileTop.has(keyOf(q, r)) ? [q, r] : null;
 }
 function bindPointer() {
   const el = renderer.domElement;
@@ -1116,6 +1166,7 @@ function bindPointer() {
     const k = cell ? keyOf(cell[0], cell[1]) : null;
     if (k === hovered) return;
     hovered = k;
+    invalidate(false);
     if (!cell) { hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); el.style.cursor = ""; hideHoverCard(); return; }
     hoverRing.visible = true;
     hoverRing.position.copy(world(cell, 0.02));
@@ -1123,7 +1174,7 @@ function bindPointer() {
     setInfo(describeCell(cell[0], cell[1]));
     showHoverCard(cell);
   });
-  el.addEventListener("pointerleave", () => { hovered = null; hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); hideHoverCard(); });
+  el.addEventListener("pointerleave", () => { hovered = null; invalidate(false); hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); hideHoverCard(); });
 }
 function describeCell(q, r) {
   const k = keyOf(q, r);
@@ -1780,18 +1831,39 @@ function drawVictory() {
 // ------------------------------------------------------------
 // BOUCLE D'AFFICHAGE
 // ------------------------------------------------------------
+// Dessin à la demande : rien n'est redessiné quand rien ne bouge.
+// Les animations d'ambiance (cibles qui pulsent, pièce choisie qui flotte,
+// drapeaux) tournent à 15 images/s seulement.
 let lastFrame = 0;
+let dirty = true;
+let shadowDirty = true;
+let lastAmbient = 0;
+const AMBIENT_MS = 66;
+function invalidate(shadows = true) {
+  dirty = true;
+  if (shadows) shadowDirty = true;
+}
 function tick(now) {
-  runTweens(now);
-  controls.update();
-  orientBillboards(now);
-  const pulse = 0.55 + 0.45 * Math.sin(now / 260);
-  pulsing.forEach(m => { m.opacity = m.userData.base * (0.45 + 0.55 * pulse); });
-  for (const obj of pieceObjs.values()) {
-    if (obj.userData.flag) obj.userData.flag.rotation.y = Math.sin(now / 500 + obj.position.x) * 0.35;
+  if (document.hidden) return;
+  const animating = tweens.length > 0;
+  if (animating) runTweens(now);
+  const moved = controls.update();
+  const ambient = (pulsing.length > 0 || anySelected) && now - lastAmbient >= AMBIENT_MS;
+  if (!dirty && !animating && !moved && !ambient) return;
+  if (ambient) {
+    lastAmbient = now;
+    const pulse = 0.55 + 0.45 * Math.sin(now / 260);
+    pulsing.forEach(m => { m.opacity = m.userData.base * (0.45 + 0.55 * pulse); });
+    for (const obj of pieceObjs.values()) {
+      if (obj.userData.flag) obj.userData.flag.rotation.y = Math.sin(now / 500 + obj.position.x) * 0.35;
+    }
   }
-  if (document.getElementById("lw3d-card")) placeCard();
+  orientBillboards(now);
+  // Ombres recalculées seulement quand la scène change (pas à chaque image).
+  if (shadowDirty || animating) { renderer.shadowMap.needsUpdate = true; shadowDirty = false; }
+  if (hoverCardId !== null) placeCard();
   renderer.render(scene, camera);
+  dirty = false;
   lastFrame = now;
 }
 
@@ -1807,6 +1879,7 @@ export function init(container, sharedApi) {
 export function show() {
   if (running) return;
   running = true;
+  invalidate();
   host.style.display = "";
   renderer.setAnimationLoop(tick);
   resize();
@@ -1826,7 +1899,9 @@ export function render(newArgs) {
     if (unlockTimer) { clearTimeout(unlockTimer); unlockTimer = null; }
     renderedRevision = newArgs.revision;
     host.classList.remove("locked");
+    args = newArgs;
     if (!hovered) setInfo("Clique sur une case ou une pièce.");
+    else { const c = parseKey(hovered); try { setInfo(describeCell(c[0], c[1])); } catch (e) { setInfo("Clique sur une case ou une pièce."); } }
   }
   args = newArgs;
   host.classList.toggle("locked", locked);
@@ -1838,6 +1913,7 @@ export function render(newArgs) {
   buildMarks();
   pruneTextures();
   if (hovered) { const c = parseKey(hovered); hoverRing.position.copy(world(c, 0.02)); }
+  invalidate();
   if (args.banner) {
     drawVictory();
   } else {

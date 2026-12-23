@@ -4552,7 +4552,14 @@ def render_board(g, view, readonly=False):
         default=None,
     )
 
-    if event is not None:
+    # Clic déjà traité avant le dessin de la page (voir plus bas,
+    # « CLIC DU PLATEAU TRAITÉ AVANT LE DESSIN ») : on ne le rejoue pas.
+    if event is not None and not (
+        isinstance(event, dict)
+        and event.get("event_id") == st.session_state.get("_lw_board_seen_event")
+    ):
+        if isinstance(event, dict):
+            st.session_state._lw_board_seen_event = event.get("event_id")
         board_event(event, g, view)
 # ============================================================
 # COMMANDES DE PLANIFICATION
@@ -24120,6 +24127,34 @@ def ai_autoplay():
             config["claude_report"] = f"échec : {exc}"
         finally:
             note.empty()
+
+
+
+# ============================================================
+# CLIC DU PLATEAU TRAITÉ AVANT LE DESSIN
+# Avant : la page entière était dessinée avec l'ancien état, puis le clic
+# était traité et la page relancée (deux exécutions complètes par clic).
+# Maintenant le clic est lu dès le début de l'exécution et passe par la
+# file d'attente déjà utilisée pour les clics mémorisés : la page n'est
+# dessinée qu'une fois, avec le nouvel état.
+# ============================================================
+
+_lw_preclick_previous_process_queued_board_event = process_queued_board_event
+
+
+def process_queued_board_event(g, view):
+    if st.session_state.get("ui_queued_board_event") is None:
+        board_key = st.session_state.get("ui_board_key")
+        event = st.session_state.get(f"board_component_{board_key}") if board_key else None
+        if (
+            isinstance(event, dict)
+            and isinstance(event.get("event_id"), str)
+            and event.get("event_id") != st.session_state.get("_lw_board_seen_event")
+            and event.get("event_id") != st.session_state.get("ui_last_event")
+        ):
+            st.session_state._lw_board_seen_event = event["event_id"]
+            st.session_state.ui_queued_board_event = dict(event)
+    return _lw_preclick_previous_process_queued_board_event(g, view)
 
 
 if __name__ == "__main__":
