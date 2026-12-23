@@ -725,11 +725,18 @@ function buildScene() {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Couleurs fidèles au plateau 2D : la courbe « Neutral » (Khronos PBR
+  // Neutral) garde teintes et saturation et n'adoucit que les reflets trop
+  // forts (pas de couleurs brûlées ni saturées).
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
   stage.insertBefore(renderer.domElement, stage.firstChild);
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color("#1a2a3a");
-  scene.fog = new THREE.Fog("#1a2a3a", 70, 140);
+  // Brouillard très lointain : il ne délave plus le fond du plateau.
+  scene.fog = new THREE.Fog("#1a2a3a", 120, 260);
 
   camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 400);
   controls = new OrbitControls(camera, renderer.domElement);
@@ -748,8 +755,13 @@ function buildScene() {
     t.x = clamp(t.x, -2, 38); t.z = clamp(t.z, -2, 30); t.y = 0;
   });
 
-  scene.add(new THREE.HemisphereLight("#fff4dc", "#3a4a2a", 0.55));
-  const sun = new THREE.DirectionalLight("#fff1d6", 0.95);
+  // Lumières à l'échelle physique de three.js (une surface éclairée renvoie
+  // sa couleur × éclairement / π) : le dessus des cases rend ~100 % de la
+  // couleur de l'image, comme en 2D, et les flancs restent ombrés.
+  // Lumières presque blanches : une lumière teintée (soleil orangé, sol
+  // vert) salit et sature les couleurs de l'image.
+  scene.add(new THREE.HemisphereLight("#ffffff", "#8c8a80", 1.0));
+  const sun = new THREE.DirectionalLight("#fffcf6", 2.35);
   sun.position.set(boardCenter.x - 14, 34, boardCenter.z - 10);
   sun.target.position.copy(boardCenter);
   sun.castShadow = true;
@@ -759,7 +771,7 @@ function buildScene() {
   sun.shadow.bias = -0.0008;
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
-  scene.add(new THREE.AmbientLight("#ffffff", 0.18));
+  scene.add(new THREE.AmbientLight("#ffffff", 0.3));
 
   raycaster = new THREE.Raycaster();
   boardGroup = new THREE.Group();
@@ -801,8 +813,9 @@ function buildScene() {
 
 // Image du plateau un peu plus lumineuse et contrastée en 3D (l'éclairage
 // de la scène, qui éclaire aussi les figurines, reste inchangé).
-const BOARD_BRIGHTNESS = 1.1;
-const BOARD_CONTRAST = 1.12;
+// L'image du plateau est rendue telle quelle (l'éclairage suffit désormais).
+const BOARD_BRIGHTNESS = 1.0;
+const BOARD_CONTRAST = 1.0;
 function boostBoardImage(texture) {
   try {
     const img = texture.image;

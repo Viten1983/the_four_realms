@@ -74,6 +74,8 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NeutralToneMapping;   // mêmes couleurs que le jeu (board3d.js)
     stage.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -144,8 +146,8 @@
     spots.forEach(s => center.add(new THREE.Vector3(s.at.x, 0, s.at.z)));
     center.divideScalar(spots.length);
 
-    scene.add(new THREE.HemisphereLight("#fff4dc", "#3a4a2a", 0.55));
-    const sun = new THREE.DirectionalLight("#fff1d6", 1.0);
+    scene.add(new THREE.HemisphereLight("#ffffff", "#8c8a80", 1.0));
+    const sun = new THREE.DirectionalLight("#fffcf6", 2.35);
     sun.position.set(center.x - 10, 26, center.z - 12);
     sun.target.position.copy(center);
     sun.castShadow = true;
@@ -153,7 +155,7 @@
     Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 14, bottom: -14, near: 5, far: 70 });
     sun.shadow.bias = -0.0008;
     sun.shadow.normalBias = 0.02;
-    scene.add(sun, sun.target, new THREE.AmbientLight("#ffffff", 0.18));
+    scene.add(sun, sun.target, new THREE.AmbientLight("#ffffff", 0.3));
 
     // Étiquette au-dessus de chaque figurine.
     function label(text) {
