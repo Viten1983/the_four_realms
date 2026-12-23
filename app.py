@@ -4423,6 +4423,38 @@ def flat_center(pos, radius, origin_x, origin_y):
     )  
 
 
+VIEW_MODE_LABELS = {False: "🗺️ 2D", True: "🧊 3D"}
+
+
+def on_view_mode_change():
+    """Bouton 2D / 3D cliqué : le mode choisi est gardé pour la session."""
+    choice = st.session_state.get("lw_view_mode")
+    if choice is None:
+        # Un clic sur le bouton déjà actif ne le désélectionne pas.
+        st.session_state.lw_view_mode = VIEW_MODE_LABELS[bool(st.session_state.get("lw_view3d"))]
+        return
+    st.session_state.lw_view3d = choice == VIEW_MODE_LABELS[True]
+
+
+def render_view3d_toggle():
+    """Deux boutons 2D / 3D au-dessus du plateau, le mode actif en surbrillance."""
+    st.session_state.setdefault("lw_view3d", False)
+    if st.session_state.get("lw_view_mode") not in VIEW_MODE_LABELS.values():
+        st.session_state.lw_view_mode = VIEW_MODE_LABELS[bool(st.session_state.lw_view3d)]
+    st.segmented_control(
+        "Affichage du plateau",
+        options=list(VIEW_MODE_LABELS.values()),
+        key="lw_view_mode",
+        on_change=on_view_mode_change,
+        label_visibility="collapsed",
+        help=(
+            "2D : plateau classique. 3D : glisser pour déplacer la vue, "
+            "clic droit + glisser pour tourner, molette pour zoomer. "
+            "Les règles et les clics sont les mêmes dans les deux vues."
+        ),
+    )
+
+
 def render_board(g, view, readonly=False):  
     attackers = [] if readonly else selected_attackers(g)
     selected = selected_entity(view)
@@ -4512,6 +4544,7 @@ def render_board(g, view, readonly=False):
         notice=st.session_state.get("_lw_board_notice"),
         turn_pop=st.session_state.get("_lw_turn_pop"),
         enemy_card=st.session_state.get("_lw_enemy_card"),
+        view3d=bool(st.session_state.get("lw_view3d", False)),
         key=f"board_component_{st.session_state.ui_board_key}",
         default=None,
     )
@@ -5985,6 +6018,7 @@ def main():
             # Plateau final avec la banderole et l'image de fin de partie.
             render_victory_screen(g)
         else:
+            render_view3d_toggle()
             render_board(g, view, readonly=finished)
         if st.session_state.get("ui_faction_view") not in FACTION_SHEETS:
             render_placement_confirmation(

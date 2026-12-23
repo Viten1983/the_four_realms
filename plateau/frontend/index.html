@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Plateau 3D (board3d.js) : Three.js fourni en local, dans vendor/. -->
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/" } }
+  </script>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; color: #172033; }
@@ -323,6 +327,7 @@
     }
 
     function resizeFrame() {
+      if (mode3d) return;  // le plateau 3D donne lui-même sa hauteur
       sendToStreamlit("streamlit:setFrameHeight", { height: Math.ceil(wrapper.getBoundingClientRect().height) + 8 });
     }
 
@@ -2058,7 +2063,54 @@
       board.appendChild(layer);
     }
 
+    // ------------------------------------------------------------
+    // PLATEAU 3D : mêmes données, même clic renvoyé, autre affichage.
+    // ------------------------------------------------------------
+    let mode3d = false;
+    let board3d = null;
+    let board3dLoading = null;
+    let board3dFailed = false;
+    function loadBoard3d() {
+      if (!board3dLoading) {
+        board3dLoading = import("./board3d.js").then(module => {
+          module.init(document.body, { PIECE_IMAGES, FACTION_COLORS, shortName, send: sendToStreamlit });
+          board3d = module;
+          return module;
+        });
+      }
+      return board3dLoading;
+    }
+    function render3d(newArgs) {
+      mode3d = true;
+      wrapper.style.display = "none";
+      loadBoard3d().then(module => {
+        if (mode3d) module.render(args3d || newArgs);
+      }).catch(error => {
+        // WebGL indisponible : retour au plateau 2D.
+        console.error(error);
+        board3dFailed = true;
+        mode3d = false;
+        wrapper.style.display = "";
+        render(newArgs);
+        info.textContent = "La vue 3D n'est pas disponible sur ce navigateur : plateau 2D affiché.";
+      });
+    }
+    let args3d = null;
+
     function render(newArgs) {
+      if (newArgs.view3d && !board3dFailed) {
+        // (Les minuteries du plateau 2D qui redessinent avec « args »
+        // restent ainsi en 3D.)
+        args = newArgs;
+        args3d = newArgs;
+        render3d(newArgs);
+        return;
+      }
+      if (mode3d) {
+        mode3d = false;
+        if (board3d) board3d.hide();
+        wrapper.style.display = "";
+      }
       const previousScrollLeft = wrapper.scrollLeft;
       const previousScrollTop = wrapper.scrollTop;
       if (newArgs.revision !== renderedRevision) {
