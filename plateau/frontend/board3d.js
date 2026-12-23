@@ -179,9 +179,14 @@ function unitModel(name) {
     }, undefined, error => {
       console.warn(`Modèle 3D introuvable ou illisible : ${path}`, error);
       entry.state = "failed";
+      if (args && running) { buildPieces(); invalidate(); }
     });
   }
   return entry.state === "ok" ? entry.template : null;
+}
+function modelPending(name) {
+  const entry = modelCache.get(name);
+  return !!entry && entry.state === "loading";
 }
 // Copie d'une figurine : géométrie et texture partagées, matériaux propres
 // (pour griser, rendre transparent ou faire disparaître une seule pièce).
@@ -560,6 +565,10 @@ function buildDom(container) {
         <button type="button" data-act="out" title="Dézoomer">−</button>
         <button type="button" data-act="in" title="Zoomer">+</button>
         <button type="button" data-act="reset" title="Vue de départ">⟲</button>
+        <button type="button" data-act="rot+90" title="Tourner la vue de 90° vers la gauche">↺ 90°</button>
+        <button type="button" data-act="rot+45" title="Tourner la vue de 45° vers la gauche">↺ 45°</button>
+        <button type="button" data-act="rot-45" title="Tourner la vue de 45° vers la droite">45° ↻</button>
+        <button type="button" data-act="rot-90" title="Tourner la vue de 90° vers la droite">90° ↻</button>
         <button type="button" data-act="turn" title="Tourner la vue de 180°">↻ 180°</button>
         <button type="button" data-act="top" title="Vue de dessus">⬒</button>
         <button type="button" data-act="props" title="Décors 3D (arbres, rochers, ressources)">🌲</button>
@@ -582,7 +591,8 @@ function buildDom(container) {
     else if (act === "out") dolly(1.25);
     else if (act === "reset") resetCamera(false);
     else if (act === "top") resetCamera(true);
-    else if (act === "turn") turnCamera();
+    else if (act === "turn") turnCamera(180);
+    else if (act && act.startsWith("rot")) turnCamera(Number(act.slice(3)));
     else if (act === "props") {
       showProps = !showProps;
       if (propsGroup) propsGroup.visible = showProps;
@@ -748,15 +758,23 @@ function dolly(factor) {
   offset.setLength(len);
   flyTo(controls.target.clone().add(offset), controls.target.clone(), 260);
 }
-function turnCamera() {
+// Rotation autour du centre de la vue (en degrés ; positif : vers la gauche).
+// Plusieurs clics rapides s'additionnent au lieu de se gêner.
+let turnAnim = null;
+function turnCamera(degrees) {
   const t = controls.target.clone();
   const offset = camera.position.clone().sub(t);
   const start = Math.atan2(offset.x, offset.z);
   const radius = Math.hypot(offset.x, offset.z), y = offset.y;
-  tween(800, k => {
-    const a = start + Math.PI * easeInOut(k);
+  const goal = (turnAnim ? turnAnim.goal : start) + degrees * Math.PI / 180;
+  const anim = { goal };
+  turnAnim = anim;
+  const ms = Math.min(900, 350 + Math.abs(goal - start) * 180);
+  tween(ms, k => {
+    if (turnAnim !== anim) return;
+    const a = start + (goal - start) * easeInOut(k);
     camera.position.set(t.x + radius * Math.sin(a), t.y + y, t.z + radius * Math.cos(a));
-  }, saveCamera);
+  }, () => { if (turnAnim === anim) { turnAnim = null; saveCamera(); invalidate(); } });
 }
 
 // ------------------------------------------------------------
@@ -919,7 +937,8 @@ function makeToken(p, selected) {
   const group = new THREE.Group();
   group.userData.pieceId = p.id;
   const model = p.kind === "unit" ? unitModel(p.name) : null;
-  if (model) {
+  const waiting = !model && p.kind === "unit" && modelPending(p.name);
+  if (model || waiting) {
     const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
     pedestal.position.y = 0.05;
     pedestal.scale.set(PEDESTAL_SCALE, 1, PEDESTAL_SCALE);   // socle réduit sous les figurines
@@ -929,12 +948,16 @@ function makeToken(p, selected) {
     // Zone de clic invisible autour de la figurine.
     const hit = new THREE.Mesh(G.hitBox, HIT_MAT);
     group.add(hit);
-    const fig = figurine(model, p);
-    fig.position.y = 0.1;
-    // Chaque camp regarde vers l'adversaire.
-    fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5;
-    group.add(fig);
-    group.userData.bob = fig;
+    // Modèle pas encore chargé : socle seul, la figurine arrive juste après
+    // (plutôt qu'un médaillon plat qui serait aussitôt remplacé).
+    if (model) {
+      const fig = figurine(model, p);
+      fig.position.y = 0.1;
+      // Chaque camp regarde vers l'adversaire.
+      fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5;
+      group.add(fig);
+      group.userData.bob = fig;
+    }
     if (p.pf !== null && p.pf !== undefined) {
       const status = pieceStatus(p, false);
       const label = textSprite([
@@ -1986,6 +2009,9 @@ export function init(container, sharedApi) {
   shared = sharedApi;
   buildDom(container);
   buildScene();
+  // Modèles chargés dès l'ouverture de la 3D : une unité qui vient d'être
+  // construite apparaît directement en figurine.
+  Object.keys(UNIT_MODELS).forEach(unitModel);
 }
 
 export function show() {
