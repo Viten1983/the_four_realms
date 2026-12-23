@@ -8343,7 +8343,7 @@ UNIT_ENTITY_SOURCES[TREBUCHET] = CATAPULT
 
 UPGRADES.update({
     "Marteau foudroyant": {
-        "owner": DERNIERS_NES, "cost": 150, "mana": 0,
+        "owner": DERNIERS_NES, "cost": 300, "mana": 0,
         "building": "Forge", "age": 1,
         "effect": "+0,5 PF pour les Guerriers (2 → 2,5 PF), y compris ceux déjà en jeu.",
     },
@@ -8404,7 +8404,7 @@ AGE_REFERENCE["Derniers nés"] = {
         ("Guerrier", "200 or · 2 PF · 3 cases · touche 2 cases (ennemis)"),
         ("Éclaireur", "250 or · 1,5 PF · 7 cases · ×4 · sabote une base ennemie"),
         ("Forge", "Bâtiment technique · 200 or · améliorations"),
-        ("Marteau foudroyant", "150 or · Guerriers : 2 → 2,5 PF"),
+        ("Marteau foudroyant", "300 or · Guerriers : 2 → 2,5 PF"),
         ("Esquive", "150 or · l'Éclaireur traverse les ennemis"),
     ],
     2: [

@@ -136,10 +136,29 @@ function clearGroup(group) {
 // ------------------------------------------------------------
 const MODEL_HEIGHT = 1.05;       // hauteur de référence d'une unité
 const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des médaillons
+const DEFERLANTS = 0;
 const DERNIERS_NES = 2;
 const unitSpec = (file, height = MODEL_HEIGHT, footprint = 0.9) => ({ path: `assets/units/${file}.glb`, height, footprint });
 const buildingSpec = (file, height = 1.2, footprint = 1.5) => ({ path: `assets/units/${file}.glb`, height, footprint });
 const MODELS = {
+  [DEFERLANTS]: {
+    "Déferlant": unitSpec("d_deferlant"),
+    "Aspergeur": unitSpec("d_aspergeur", 0.95, 0.9),
+    "Rampant": unitSpec("d_rampant", 0.8, 1.05),
+    "Costaud": unitSpec("d_costaud", 1.15, 1.1),
+    "Kamikaze": unitSpec("d_kamikaze", 0.95, 0.9),
+    "Molosse": unitSpec("d_molosse", 1.1, 1.2),
+    "Volant": unitSpec("d_volant", 1.15, 1.3),
+    "Décimant": unitSpec("d_decimant", 1.2, 1.2),
+    "Enragé": unitSpec("d_enrage", 1.05, 1.0),
+    "Incubateur": buildingSpec("d_incubateur", 1.25, 1.55),
+    "Mare": buildingSpec("d_mare", 1.0, 1.6),
+    "Bassin de mutation": buildingSpec("d_bassin_mutation", 1.1, 1.6),
+    "Grotte à molosse": buildingSpec("d_grotte_molosse"),
+    "Galerie d'enragés": buildingSpec("d_galerie_enrages"),
+    "Marais d'aspergeurs": buildingSpec("d_marais_aspergeurs", 1.1, 1.6),
+    "Nid": buildingSpec("d_nid"),
+  },
   [DERNIERS_NES]: {
     "Ouvrier": unitSpec("dn_ouvrier", 0.85, 0.8),
     "Guerrier": unitSpec("dn_guerrier"),
