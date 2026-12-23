@@ -4544,6 +4544,7 @@ def render_board(g, view, readonly=False):
         notice=st.session_state.get("_lw_board_notice"),
         turn_pop=st.session_state.get("_lw_turn_pop"),
         enemy_card=st.session_state.get("_lw_enemy_card"),
+        piece_cards=st.session_state.get("_lw_piece_cards") or {},
         view3d=bool(st.session_state.get("lw_view3d", False)),
         key=f"board_component_{st.session_state.ui_board_key}",
         default=None,
@@ -20150,6 +20151,7 @@ def render_online_lobby(room, seat):
 # FICHE D'UNE PIÈCE ADVERSE
 # Un clic sur une pièce ennemie (visible) l'affiche dans le menu de gauche,
 # sans changer ce que le clic fait déjà (cible d'attaque, sort…).
+# Sur le plateau, la fiche de chaque pièce apparaît au survol de la souris.
 # ============================================================
 
 def board_viewer(g):
@@ -20203,23 +20205,24 @@ _lw_enemy_previous_render_board = render_board
 
 
 def render_board(g, view, readonly=False):
-    # Pop-up de la pièce cliquée (alliée ou adverse) : la même fiche que le menu.
-    popup_id = st.session_state.get("ui_popup_id")
-    piece = next((e for e in view["entities"] if e["id"] == popup_id), None) if popup_id is not None else None
-    key = st.session_state.get("ui_enemy_popup_key")
-    card = None
-    if piece is not None and key:
-        header, lines, bonus = piece_card(g, view, piece)
-        mine = piece["owner"] == board_viewer(g)
-        card = {
-            "key": str(key),
+    # Fiche de chaque pièce (alliée ou adverse), la même que dans le menu :
+    # le plateau l'affiche au survol de la pièce (plus de pop-up au clic).
+    viewer = board_viewer(g)
+    cards = {}
+    for piece in view["entities"]:
+        try:
+            header, lines, bonus = piece_card(g, view, piece)
+        except Exception:
+            continue
+        cards[str(piece["id"])] = {
             "id": piece["id"],
-            "title": "📋 Ta pièce" if mine else "🔍 Pièce adverse",
+            "title": "📋 Ta pièce" if piece["owner"] == viewer else "🔍 Pièce adverse",
             "header": md_to_html(header),
             "lines": [md_to_html(line) for line in lines],
             "bonus": [md_to_html(line) for line in bonus],
         }
-    st.session_state["_lw_enemy_card"] = card
+    st.session_state["_lw_piece_cards"] = cards
+    st.session_state["_lw_enemy_card"] = None
     return _lw_enemy_previous_render_board(g, view, readonly)
 
 

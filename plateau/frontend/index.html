@@ -1893,6 +1893,46 @@
       placeEnemyCard(box, card);
     }
 
+    // Fiche au survol : passer la souris sur une pièce affiche sa fiche
+    // (args.piece_cards, envoyée par le jeu), sans avoir à cliquer.
+    let hoverCardId = null;
+    function cardHtml(card) {
+      const bonus = (card.bonus || []).length
+        ? `<div style="margin-top:6px;font-weight:700;color:#f1d68b">Capacités</div><ul style="margin:3px 0 0 18px;padding:0">${card.bonus.map(b => `<li>${b}</li>`).join("")}</ul>`
+        : "";
+      return `<div style="font-family:Cinzel,Georgia,serif;font-weight:800;color:#f1d68b;margin:0 0 5px 0">${card.title}</div>`
+        + `<div style="margin-bottom:5px">${card.header}</div>`
+        + `<div>${card.lines.join("<br>")}</div>` + bonus;
+    }
+    function hideHoverCard() {
+      hoverCardId = null;
+      const old = document.getElementById("lw-hover-card");
+      if (old) old.remove();
+    }
+    function showHoverCard(piece) {
+      const card = piece && args && args.piece_cards ? args.piece_cards[String(piece.id)] : null;
+      if (!card) { hideHoverCard(); return; }
+      let box = document.getElementById("lw-hover-card");
+      if (!box) {
+        box = document.createElement("div");
+        box.id = "lw-hover-card";
+        box.style.cssText = "position:absolute;z-index:50;width:280px;pointer-events:none;"
+          + "background:linear-gradient(180deg,rgba(52,36,20,0.95),rgba(22,15,9,0.95));color:#f6e4b8;border:2px solid #d9b45f;"
+          + "border-radius:12px;padding:10px 12px;box-shadow:0 10px 26px rgba(0,0,0,0.6);"
+          + "font-family:'EB Garamond',Georgia,serif;font-size:14px;line-height:1.35;";
+        wrapper.appendChild(box);
+      }
+      hoverCardId = piece.id;
+      box.innerHTML = cardHtml(card);
+      placeEnemyCard(box, card);
+    }
+    // Après un nouveau rendu : la fiche de la pièce survolée est mise à jour.
+    function refreshHoverCard() {
+      if (hoverCardId === null) return;
+      const piece = (args.entities || []).find(p => p.id === hoverCardId);
+      if (piece) showHoverCard(piece); else hideHoverCard();
+    }
+
     // Message d'information au centre du plateau (ex. or ou mana insuffisant),
     // une fois par tentative, pendant 3 secondes.
     function drawNotice() {
@@ -2291,7 +2331,9 @@ if (reachable || placed) {
   
   info.textContent = details.join(" — ");  
 });
-        group.addEventListener("mouseleave", () => { info.textContent = "Clique sur une case ou une pièce."; });
+        // Fiche de la pièce survolée, à côté d'elle (au survol, plus au clic).
+        group.addEventListener("mouseenter", () => { if (piece && !args.banner) showHoverCard(piece); else hideHoverCard(); });
+        group.addEventListener("mouseleave", () => { info.textContent = "Clique sur une case ou une pièce."; hideHoverCard(); });
         board.appendChild(group);
       }
       const startCenter = center(0, 16); // A17
@@ -2326,6 +2368,7 @@ if (reachable || placed) {
         maybeAnnounce();
         drawTurnPop();
         drawEnemyCard();
+        refreshHoverCard();
       }
       wrapper.scrollLeft = previousScrollLeft;
       wrapper.scrollTop = previousScrollTop;

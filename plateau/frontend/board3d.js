@@ -462,7 +462,6 @@ const CSS = `
 .lw3d-victory .ribbon { padding: 16px 44px; border-radius: 14px; border: 6px solid #facc15; font: 900 34px ${FONT}; color: #fff; text-shadow: 0 3px 6px rgba(0,0,0,0.75); max-width: 86%; text-align: center; }
 .lw3d-victory img { max-height: 62%; max-width: 60%; border-radius: 16px; border: 6px solid #b8913f; box-shadow: 0 12px 40px rgba(0,0,0,0.6); }
 #lw3d-card { position: absolute; z-index: 30; width: 280px; pointer-events: none; background: linear-gradient(180deg,rgba(52,36,20,0.95),rgba(22,15,9,0.95)); color: #f6e4b8; border: 2px solid #d9b45f; border-radius: 12px; padding: 10px 12px; box-shadow: 0 10px 26px rgba(0,0,0,0.6); font-family: 'EB Garamond', Georgia, serif; font-size: 14px; line-height: 1.35; }
-#lw3d-card button { pointer-events: auto; position: absolute; top: 5px; right: 6px; width: 26px; height: 26px; border-radius: 50%; border: 1px solid #d9b45f; background: #2a1d10; color: #f1d68b; font-size: 15px; font-weight: 900; cursor: pointer; line-height: 1; }
 `;
 
 function buildDom(container) {
@@ -1117,13 +1116,14 @@ function bindPointer() {
     const k = cell ? keyOf(cell[0], cell[1]) : null;
     if (k === hovered) return;
     hovered = k;
-    if (!cell) { hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); el.style.cursor = ""; return; }
+    if (!cell) { hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); el.style.cursor = ""; hideHoverCard(); return; }
     hoverRing.visible = true;
     hoverRing.position.copy(world(cell, 0.02));
     el.style.cursor = args && !args.readonly ? "pointer" : "";
     setInfo(describeCell(cell[0], cell[1]));
+    showHoverCard(cell);
   });
-  el.addEventListener("pointerleave", () => { hovered = null; hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); });
+  el.addEventListener("pointerleave", () => { hovered = null; hoverRing.visible = false; setInfo("Clique sur une case ou une pièce."); hideHoverCard(); });
 }
 function describeCell(q, r) {
   const k = keyOf(q, r);
@@ -1711,15 +1711,18 @@ function maybeTurnPop() {
   } catch (e) { /* page parente inaccessible */ }
 }
 
-// Fiche de la pièce cliquée, à côté de la pièce.
-let cardKey = null;
-const closedCards = new Set();
-function closeCard() { const old = document.getElementById("lw3d-card"); if (old) old.remove(); }
+// Fiche de la pièce survolée par la souris, à côté de la pièce
+// (args.piece_cards, envoyée par le jeu) : plus besoin de cliquer.
+let hoverCardId = null;
+function hideHoverCard() {
+  hoverCardId = null;
+  const old = document.getElementById("lw3d-card");
+  if (old) old.remove();
+}
 function placeCard() {
   const box = document.getElementById("lw3d-card");
-  const card = args && args.enemy_card;
-  if (!box || !card) return;
-  const obj = pieceObjs.get(card.id);
+  if (!box || hoverCardId === null) return;
+  const obj = pieceObjs.get(hoverCardId);
   let left = 20, top = 20;
   if (obj) {
     const p = obj.position.clone(); p.y += 0.6;
@@ -1733,35 +1736,31 @@ function placeCard() {
   top = clamp(top, 6, Math.max(6, stage.clientHeight - box.offsetHeight - 6));
   box.style.left = `${left}px`; box.style.top = `${top}px`;
 }
-function drawCard() {
-  const card = args.enemy_card;
+function showHoverCard(cell) {
+  const piece = cell && args && !args.banner
+    ? (args.entities || []).find(p => p.pos[0] === cell[0] && p.pos[1] === cell[1])
+    : null;
+  const card = piece && args.piece_cards ? args.piece_cards[String(piece.id)] : null;
+  if (!card) { hideHoverCard(); return; }
   let box = document.getElementById("lw3d-card");
-  if (!card || !card.key) { closeCard(); cardKey = null; return; }
-  const id = `enemycard:${card.key}`;
   if (!box) {
-    if (closedCards.has(card.key) || (playedFx.has(id) && cardKey !== card.key)) return;
     box = document.createElement("div");
     box.id = "lw3d-card";
     stage.appendChild(box);
   }
-  rememberFx(id);
-  cardKey = card.key;
+  hoverCardId = piece.id;
   const bonus = (card.bonus || []).length
     ? `<div style="margin-top:6px;font-weight:700;color:#f1d68b">Capacités</div><ul style="margin:3px 0 0 18px;padding:0">${card.bonus.map(b => `<li>${b}</li>`).join("")}</ul>`
     : "";
-  box.innerHTML = `<button type="button" title="Fermer (Échap)">✕</button>`
-    + `<div style="font-family:Cinzel,Georgia,serif;font-weight:800;color:#f1d68b;margin:0 28px 5px 0">${card.title}</div>`
+  box.innerHTML = `<div style="font-family:Cinzel,Georgia,serif;font-weight:800;color:#f1d68b;margin:0 0 5px 0">${card.title}</div>`
     + `<div style="margin-bottom:5px">${card.header}</div>`
     + `<div>${card.lines.join("<br>")}</div>` + bonus;
-  const key = card.key;
-  box.querySelector("button").addEventListener("click", () => { closedCards.add(key); closeCard(); });
   placeCard();
 }
-document.addEventListener("keydown", e => {
-  if (e.key !== "Escape") return;
-  const b = document.getElementById("lw3d-card");
-  if (b) b.querySelector("button").click();
-});
+// Après un nouveau rendu : fiche de la case survolée mise à jour.
+function drawCard() {
+  if (hovered) showHoverCard(parseKey(hovered)); else hideHoverCard();
+}
 
 function drawVictory() {
   overlay.querySelectorAll(".lw3d-victory").forEach(n => n.remove());
