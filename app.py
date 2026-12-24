@@ -24185,5 +24185,69 @@ def process_queued_board_event(g, view):
     return _lw_preclick_previous_process_queued_board_event(g, view)
 
 
+# ============================================================
+# VAGABONDS : UNE UNITÉ PRODUITE RESTE À CÔTÉ DE SON HÉROS
+# Le héros produit sur une case adjacente (jamais à 2 cases). Avec
+# Multitâches, il se déplace D'ABORD puis produit ; une fois qu'il a
+# produit, il ne bouge plus ce tour (il peut encore frapper depuis sa
+# case). Sans Multitâches : produire OU se déplacer/attaquer.
+# ============================================================
+
+HERO_STAYS_MESSAGE = (
+    "Ce héros a déjà produit : il ne peut plus se déplacer ce tour "
+    "(avec Multitâches, déplace-le d'abord, puis produis)."
+)
+
+_lw_herostay_previous_recruitment_slots = recruitment_slots
+
+
+def recruitment_slots(g, producer, batch=None):
+    if is_hero(producer):
+        return [pos for pos in neighbors(tuple(producer["pos"])) if free_recruit_cell(g, pos)]
+    return _lw_herostay_previous_recruitment_slots(g, producer, batch)
+
+
+_lw_herostay_previous_hero_destinations = hero_destinations
+
+
+def hero_destinations(g, hero):
+    if hero_produced(g, hero):
+        return {}
+    return _lw_herostay_previous_hero_destinations(g, hero)
+
+
+_lw_herostay_previous_move_hero = move_hero
+
+
+def move_hero(g, owner, hero_id, destination):
+    hero = entity(g, hero_id)
+    if hero is not None and is_hero(hero) and hero_produced(g, hero):
+        raise ValueError(HERO_STAYS_MESSAGE)
+    return _lw_herostay_previous_move_hero(g, owner, hero_id, destination)
+
+
+_lw_herostay_previous_hero_attack_plan = hero_attack_plan
+
+
+def hero_attack_plan(g, hero):
+    plan = _lw_herostay_previous_hero_attack_plan(g, hero)
+    if hero_produced(g, hero):
+        # Après la production : frappe seulement depuis sa case.
+        here = tuple(hero["pos"])
+        plan = {target: stand for target, stand in plan.items() if tuple(stand) == here}
+    return plan
+
+
+UPGRADES["Multitâches"]["effect"] = (
+    "Les héros peuvent se déplacer puis produire le même tour (les unités "
+    "apparaissent à côté du héros, qui ne bouge plus ensuite). Obligatoire pour l'âge II."
+)
+AGE_REFERENCE["Vagabonds"][1] = [
+    (name, "550 or · se déplacer puis produire le même tour · requis pour l'âge II")
+    if name == "Multitâches" else (name, text)
+    for name, text in AGE_REFERENCE["Vagabonds"][1]
+]
+
+
 if __name__ == "__main__":
     main()

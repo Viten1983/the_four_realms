@@ -173,5 +173,40 @@ class PfColourTests(RulesTest):
         self.assertIn(f"{blue}\">−{losses:g} PF", html)
 
 
+class HeroProductionTests(unittest.TestCase):
+    def setUp(self):
+        app.st.session_state.clear()
+        self.g = app.new_bundle(0, 0, 0, "bases", (app.VAGABONDS, app.EXILES))["game"]
+        self.g.update(phase="build", active=0, ready=[], passed=[])
+        self.g["players"][0]["gold"] = 5000
+        self.hero = next(e for e in self.g["entities"] if app.is_hero(e) and e["owner"] == 0)
+        if "Multitâches" not in self.g["players"][0]["upgrades"]:
+            self.g["players"][0]["upgrades"].append("Multitâches")
+
+    def far_cell(self):
+        here = tuple(self.hero["pos"])
+        return next(p for p in sorted(app.CELLS) if app.distance(here, p) == 2 and app.free_recruit_cell(self.g, p))
+
+    def test_hero_produces_only_next_to_itself(self):
+        slots = app.recruitment_slots(self.g, self.hero, 1)
+        self.assertTrue(slots)
+        self.assertTrue(all(app.distance(p, tuple(self.hero["pos"])) == 1 for p in slots))
+        with self.assertRaises(ValueError):
+            app.recruit(self.g, 0, self.hero["id"], "Errant", [self.far_cell()])
+
+    def test_hero_cannot_move_after_producing_even_with_multitasking(self):
+        app.recruit(self.g, 0, self.hero["id"], "Errant", [app.recruitment_slots(self.g, self.hero, 1)[0]])
+        self.assertEqual(app.hero_destinations(self.g, self.hero), {})
+        with self.assertRaises(ValueError):
+            app.move_hero(self.g, 0, self.hero["id"], self.far_cell())
+
+    def test_with_multitasking_hero_moves_then_produces(self):
+        dest = sorted(app.hero_destinations(self.g, self.hero))[0]
+        app.move_hero(self.g, 0, self.hero["id"], dest)
+        cell = app.recruitment_slots(self.g, self.hero, 1)[0]
+        app.recruit(self.g, 0, self.hero["id"], "Errant", [cell])
+        self.assertEqual(app.distance(cell, tuple(self.hero["pos"])), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
