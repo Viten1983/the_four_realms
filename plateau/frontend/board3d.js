@@ -1931,6 +1931,14 @@ function buildMountains(a) {
 // ------------------------------------------------------------
 // PIÈCES
 // ------------------------------------------------------------
+// Orientation fixe : le joueur du haut (siège 0) regarde vers le sud-est,
+// celui du bas vers le nord-ouest (les modèles regardent vers +Z ; un
+// modèle tourné autrement le précise avec « yaw »).
+const FACE_TOP = Math.PI / 4;           // +X et +Z : sud-est
+const FACE_BOTTOM = -3 * Math.PI / 4;   // nord-ouest
+function facing(p, spec) {
+  return (p.owner === 0 ? FACE_TOP : FACE_BOTTOM) + ((spec && spec.yaw) || 0);
+}
 function makeToken(p, selected) {
   const colors = factionColors(p);
   const ring = selected ? "#facc15" : (p.dimmed ? "#9ca3af" : colors.fill);
@@ -1942,9 +1950,11 @@ function makeToken(p, selected) {
   if ((model || waiting) && p.kind !== "unit") {
     // Bâtiment ou base en figurine, sur un large socle aux couleurs de la faction.
     const isBase = p.kind === "base" || p.hero;
-    const plate = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
+    // Socle toujours à la couleur de la faction (même si le bâtiment a déjà
+    // servi ce tour), assez large pour dépasser autour du bâtiment.
+    const plate = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: colors.fill, roughness: 0.45, metalness: 0.25 }));
     plate.position.y = 0.02;
-    plate.scale.set(1.2, 0.4, 1.2);
+    plate.scale.set(1.45, 0.4, 1.45);
     group.userData.bigBase = true;
     plate.castShadow = true; plate.receiveShadow = true;
     group.add(plate);
@@ -1956,7 +1966,7 @@ function makeToken(p, selected) {
       const fig = figurine(model, p);
       fig.scale.setScalar(k);
       fig.position.y = 0.06;
-      fig.rotation.y = p.owner === 0 ? 0 : Math.PI;
+      fig.rotation.y = facing(p, spec);
       group.add(fig);
       const floor = modelFloor(spec, k);
       if (floor) {
@@ -2002,8 +2012,7 @@ function makeToken(p, selected) {
       const fig = figurine(model, p);
       fig.scale.setScalar(k);
       fig.position.y = 0.1;
-      // Chaque camp regarde vers l'adversaire.
-      fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (spec.parts ? 0 : (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5);
+      fig.rotation.y = facing(p, spec);
       if (isSuper(p)) fig.add(superOutline(model));
       group.add(fig);
       group.userData.bob = fig;
