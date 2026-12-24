@@ -1102,7 +1102,7 @@ def new_game(first, target, minutes, victory_mode="time", factions=(DEFERLANTS, 
         "L9",
         "G16", "K16", "W12", "W13", "V12", "W9", "T11",
         "F6", "J12", "J13", "K12", "N10", "N11", "O12",
-        "R7", "Q8", "Q9", "U10", "U3",
+        "R7", "Q8", "Q9", "U10", "U3", "V2",
         "D15", "E15", "M15",
     ]:
         set_terrain(cell_coord, "mountain")
