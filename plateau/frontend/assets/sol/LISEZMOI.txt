@@ -1,5 +1,8 @@
 Sol du plateau 3D
 
+plateau_illustre.jpg : plateau illustré (4096 x 3072, même grille que le jeu). Utilisé en priorité.
+  Pour le remplacer : même taille, mêmes cases que l'actuel.
+
 plateau3d.jpg : image du sol, fabriquée une fois pour toutes (chargée telle quelle : rapide).
   Pour la refaire après avoir changé une tuile : python tools/cuire_plateau.py
 

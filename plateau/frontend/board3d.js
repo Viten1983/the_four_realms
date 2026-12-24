@@ -1199,7 +1199,9 @@ function makeBoardTexture(a) {
 // Sol précalculé : image fabriquée une fois (tools/cuire_plateau.py) à partir
 // des tuiles. Chargée telle quelle : rapide. Absente : sol fabriqué ici,
 // une seule fois, quand toutes les tuiles sont chargées.
-const BAKED_GROUND = "assets/sol/plateau3d.jpg";
+// Ordre : plateau illustré fourni (même grille que le jeu), puis sol
+// précalculé à partir des tuiles, puis sol fabriqué ici.
+const BAKED_GROUNDS = ["assets/sol/plateau_illustre.jpg", "assets/sol/plateau3d.jpg"];
 let groundSignature = null;
 let bakedState = null;            // null, "loading", "ok", "failed"
 function useTexture(tex) {
@@ -1220,16 +1222,21 @@ function refreshBoardTexture(a) {
   if (bakedState === "failed") { generateGround(a); return; }
   if (bakedState === "loading") return;
   bakedState = "loading";
-  new THREE.TextureLoader().load(BAKED_GROUND, tex => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 1;
-    tex.userData.cached = true;
-    bakedState = "ok";
-    useTexture(tex);
-  }, undefined, () => {
-    bakedState = "failed";
-    if (args) generateGround(args);
-  });
+  const tryLoad = (i) => {
+    if (i >= BAKED_GROUNDS.length) {
+      bakedState = "failed";
+      if (args) generateGround(args);
+      return;
+    }
+    new THREE.TextureLoader().load(BAKED_GROUNDS[i], tex => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 1;
+      tex.userData.cached = true;
+      bakedState = "ok";
+      useTexture(tex);
+    }, undefined, () => tryLoad(i + 1));
+  };
+  tryLoad(0);
 }
 // Fabrication de l'image précalculée (appelée par tools/cuire_plateau.py).
 window.lwBakeGround = async () => {
