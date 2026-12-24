@@ -650,12 +650,13 @@ Prototype âge I : Déferlants contre Exilés.
 - Les unités, bases et bâtiments alliés peuvent être traversés (chaque case traversée compte comme un déplacement), mais pas occupés à l'arrivée.
 - Un tir subit une riposte égale aux PF de la cible (au contact, c'est un corps à corps).
 - Une unité de corps à corps (sans tir) ne riposte jamais contre un tireur, même au contact.
-- Armes de siège (Catapulte, Trébuchet, Catapulte de l'enfer, Golem de pierre) : jamais de riposte contre elles.
+- Armes de siège (Catapulte, Catapulte de l'enfer, Golem de pierre) : jamais de riposte contre elles.
 - Vagabonds : une unité ennemie qui passe sur la case du marqueur d'un héros le détruit ; le héros ne récolte plus jusqu'à ce qu'il traverse une autre case d'or ou de mana.
-- Catapulte, Trébuchet, Catapulte de l'enfer, Golem de pierre et Rampant ne peuvent pas viser les unités volantes, et leurs dégâts de zone ne les touchent pas.
+- Catapulte, Catapulte de l'enfer, Golem de pierre et Rampant ne peuvent pas viser les unités volantes, et leurs dégâts de zone ne les touchent pas.
 - Une unité invisible non détectée attaque sans subir de riposte.
 - Pile d'ouvriers (1 à 3 sur une case) : au corps à corps, ils se défendent ensemble avec leurs PF cumulés ; une attaque victorieuse les détruit tous d'un coup, l'attaquant perd ce total et prend la case.
-- La Catapulte et la Catapulte de l'enfer ne ripostent jamais (ni au corps à corps, ni aux tirs). Seul le Trébuchet tire automatiquement sur les unités qui traversent sa zone.
+- La Catapulte et la Catapulte de l'enfer ne ripostent jamais (ni au corps à corps, ni aux tirs).
+- Catapulte et Catapulte de l'enfer touchent 1 case. Amélioration Trébuchet (Forge) : la Catapulte touche 3 cases (cible, gauche, droite), la Catapulte de l'enfer 4 cases (cible, derrière, gauche, droite).
 - Catapulte de l'enfer : jamais de tir automatique. Elle passe 1 tour à s'établir avant de pouvoir tirer, puis 1 tour à redevenir mobile avant de pouvoir bouger.
 - Rampant : hors du sol, il attaque au corps à corps ; planté, il tire en ligne.
 - Bâtiment technique (Bassin de mutation, Marché, Forge) : seulement en J5 pour le joueur du haut, P12 pour celui du bas.
@@ -7109,6 +7110,15 @@ def migrate_units(g):
             unit["max_pf"] = float(UNITS[KAMIKAZE]["pf"])
             unit["pf"] = max(0.5, unit["max_pf"] - damage)
 
+        # Ancienne sauvegarde : un Trébuchet redevient sa catapulte (le
+        # Trébuchet est désormais une amélioration, plus une unité).
+        if unit["name"] == "Trébuchet":
+            origin = unit.pop("siege_origin", "Catapulte")
+            damage = unit["max_pf"] - unit["pf"]
+            unit["name"] = origin
+            unit["max_pf"] = float(UNITS[origin]["pf"])
+            unit["pf"] = max(0.5, unit["max_pf"] - damage)
+
         # Ancienne sauvegarde : un Kamikaze à 1 PF passe à 2 PF.
         if unit["name"] == KAMIKAZE and unit["max_pf"] < UNITS[KAMIKAZE]["pf"]:
             gain = UNITS[KAMIKAZE]["pf"] - unit["max_pf"]
@@ -8360,7 +8370,7 @@ UPGRADES.update({
     "Trébuchet": {
         "owner": DERNIERS_NES, "cost": 350, "mana": 2,
         "building": "Forge", "age": 2,
-        "effect": "La Catapulte peut se transformer en Trébuchet (tir à 4-5 cases, immobile).",
+        "effect": "Catapulte : 3 cases touchées au lieu d'1. Catapulte de l'enfer : 4 cases au lieu d'1.",
     },
     "Invisibilité griffons": {
         "owner": DERNIERS_NES, "cost": 600, "mana": 4,
@@ -8414,16 +8424,16 @@ AGE_REFERENCE["Derniers nés"] = {
         ("Archerie", "Bâtiment · 200 or · 4 PF · ×2"),
         ("Archer", "300 or · 3 PF · portée 1 à 3"),
         ("Atelier de siège", "Bâtiment · 250 or · 4 PF · ×2 · passage à l'âge III"),
-        ("Catapulte", "450 or + 1 mana · tir à 3-4 cases · 4 PF + 2 PF à gauche et à droite · 1 tir / 2 tours"),
+        ("Catapulte", "450 or + 1 mana · tir à 3-4 cases · 4 PF sur 1 case (3 cases avec Trébuchet) · 1 tir / 2 tours"),
         ("Dirigeable", "350 or + 2 mana · 6 PF · transporte 3 unités · sorts · détecte les invisibles"),
         ("Flèches enflammées", "300 or + 2 mana · les Archers touchent 2 cases"),
-        ("Trébuchet", "350 or + 2 mana · Catapulte → Trébuchet (4-5 cases)"),
+        ("Trébuchet", "350 or + 2 mana · Catapulte : 3 cases touchées · Catapulte de l'enfer : 4 cases"),
     ],
     3: [
         ("Forteresse", "Amélioration de ville · 300 or · 6 PF · produit 3 ouvriers (150 or)"),
         ("Réserve naturelle", "Bâtiment · 500 or + 1 mana · 4 PF · ×3"),
         ("Griffon", "600 or + 2 mana · volant · 10 PF · tir à 3 cases sur 2 cases"),
-        ("Catapulte de l'enfer", "550 or + 2 mana · 6 PF · tir à 3-5 cases une fois établie (1 tour)"),
+        ("Catapulte de l'enfer", "550 or + 2 mana · 6 PF · tir à 3-5 cases une fois établie (1 tour) · 1 case (4 avec Trébuchet)"),
         ("Roi Théobald", "1000 or + 5 mana · 8 PF · invisible · piétinement âges I et II"),
         ("Invisibilité griffons", "600 or + 4 mana"),
         ("Pierres enflammées", "600 or + 3 mana · +2 PF aux catapultes"),
@@ -9030,7 +9040,11 @@ def ranged_attack_values(g, attacker, target):
 def siege_attack(g, attacker, target):
     values = siege_values(g, attacker, target)
     target_pos = tuple(target["pos"])
-    flanks = siege_side_cells(tuple(attacker["pos"]), target_pos)
+    # Sans l'amélioration Trébuchet, la Catapulte ne touche que sa cible.
+    flanks = (
+        siege_side_cells(tuple(attacker["pos"]), target_pos)
+        if siege_wide(g, attacker) else []
+    )
 
     report = {
         "turn": turn_label(g),
@@ -9520,25 +9534,17 @@ def render_airship_controls(g, airship, prefix):
 def render_siege_controls(g, unit, prefix):
     low, high = SIEGE_RANGES[unit["name"]]
     ready = unit.get("siege_ready_turn", 0)
+    zone = (
+        f"{SIEGE_SIDE_DAMAGE:g} PF à gauche et à droite (Trébuchet), alliés compris."
+        if owns_upgrade(g, unit["owner"], "Trébuchet")
+        else "1 seule case (3 cases avec l'amélioration Trébuchet)."
+    )
     st.caption(
         f"{unit['name']} : tir de {low} à {high} cases · "
         f"{SIEGE_DAMAGE:g} PF sur la cible (+2 avec Pierres enflammées), "
-        f"{SIEGE_SIDE_DAMAGE:g} PF à gauche et à droite, alliés compris."
+        + zone
         + (f" Rechargement : prochain tir au tour {ready}." if g["turn"] < ready else "")
     )
-
-    if (
-        unit["name"] in (CATAPULT, TREBUCHET)
-        and owns_upgrade(g, unit["owner"], "Trébuchet")
-        and can_move(g, unit)
-    ):
-        label = (
-            "🏗️ Devenir Trébuchet (immobile, tir à 4-5 cases)"
-            if unit["name"] == CATAPULT
-            else "🏗️ Redevenir Catapulte (peut bouger)"
-        )
-        if st.button(label, key=f"{prefix}_transform_{unit['id']}"):
-            perform(game_action, transform_siege, unit["id"])
 
 
 def render_ranged_second_cell(g, attacker, target, prefix):
@@ -11909,8 +11915,11 @@ def siege_attack(g, attacker, target):
     values = siege_values(g, attacker, target)
     origin = tuple(attacker["pos"])
     target_pos = tuple(target["pos"])
-    behind = cell_behind(origin, target_pos)
-    flanks = siege_side_cells(origin, target_pos)
+    # Sans l'amélioration Trébuchet, elle ne touche que sa cible ; avec,
+    # 4 cases : la cible, la case de derrière, la gauche et la droite.
+    wide = siege_wide(g, attacker)
+    behind = cell_behind(origin, target_pos) if wide else None
+    flanks = siege_side_cells(origin, target_pos) if wide else []
 
     report = {
         "turn": turn_label(g),
@@ -11953,9 +11962,14 @@ def render_siege_controls(g, unit, prefix):
     ready = unit.get("siege_ready_turn", 0)
     st.caption(
         f"{unit['name']} : tir de {low} à {high} cases · "
-        f"{HELL_MAIN_DAMAGE:g} PF sur la case visée et sur la case de derrière "
-        f"(+2 avec Pierres enflammées), {HELL_SIDE_DAMAGE:g} PF à gauche et à droite, "
-        "alliés compris."
+        + (
+            f"{HELL_MAIN_DAMAGE:g} PF sur la case visée et sur la case de derrière "
+            f"(+2 avec Pierres enflammées), {HELL_SIDE_DAMAGE:g} PF à gauche et à droite "
+            "(Trébuchet), alliés compris."
+            if owns_upgrade(g, unit["owner"], "Trébuchet")
+            else f"{HELL_MAIN_DAMAGE:g} PF sur 1 seule case (+2 avec Pierres enflammées) ; "
+            "4 cases avec l'amélioration Trébuchet."
+        )
         + (f" Rechargement : prochain tir au tour {ready}." if g["turn"] < ready else "")
     )
 
@@ -13191,6 +13205,14 @@ TRANSFORMABLE_SIEGE = (CATAPULT,)
 
 
 def transform_siege(g, unit_id):
+    # Le Trébuchet n'est plus une unité : l'amélioration élargit le tir.
+    raise ValueError(
+        "Le Trébuchet n'est plus une unité : l'amélioration « Trébuchet » "
+        "élargit le tir des catapultes."
+    )
+
+
+def _old_transform_siege(g, unit_id):
     require_phase(g, "move")
     unit = entity(g, unit_id)
     if unit["owner"] != g["active"] or unit["name"] not in (*TRANSFORMABLE_SIEGE, TREBUCHET):
@@ -13291,7 +13313,7 @@ def render_siege_controls(g, unit, prefix):
     _lw_treb_previous_render_siege_controls(g, unit, prefix)
     if unit["name"] == HELL_CATAPULT:
         render_hell_catapult_state(g, unit, prefix)
-    if unit["name"] == TREBUCHET and unit.get("siege_origin") != HELL_CATAPULT:
+    if False:  # plus de Trébuchet en jeu (c'est une amélioration)
         st.caption(
             f"Tir automatique : toute unité ennemie qui passe à 4-5 cases subit "
             f"{TREBUCHET_AUTO_DAMAGE:g} PF ({TREBUCHET_AUTO_SIDE:g} PF à gauche et à droite), "
@@ -13300,9 +13322,9 @@ def render_siege_controls(g, unit, prefix):
 
 
 UPGRADES["Trébuchet"]["effect"] = (
-    "Une Catapulte devient Trébuchet en 1 tour : immobile, "
-    "il tire automatiquement (4 PF, 2 PF sur les côtés) sur toute unité ennemie qui "
-    "passe à 4-5 cases. Redevient catapulte en 1 tour pour se déplacer."
+    "Tir de zone des catapultes : la Catapulte touche 3 cases au lieu d'1 "
+    "(4 PF sur la cible, 2 PF à gauche et à droite) ; la Catapulte de l'enfer "
+    "touche 4 cases au lieu d'1 (6 PF sur la cible et derrière, 3 PF à gauche et à droite)."
 )
 
 
@@ -14309,10 +14331,18 @@ def cell_behind(origin, target_pos):
     return best[1] if best and best[1] in CELL_SET else None
 
 
-def siege_impact_cells(attacker, target_pos):
+def siege_wide(g, attacker):
+    """Amélioration « Trébuchet » : tir de zone des catapultes (3 cases pour
+    la Catapulte, 4 pour la Catapulte de l'enfer). Sans elle : 1 case."""
+    return owns_upgrade(g, attacker["owner"], "Trébuchet")
+
+
+def siege_impact_cells(g, attacker, target_pos):
     """{case: dégâts} d'un tir de siège sur cette case."""
     origin = tuple(attacker["pos"])
     target_pos = tuple(target_pos)
+    if not siege_wide(g, attacker):
+        return {target_pos: HELL_MAIN_DAMAGE if attacker["name"] == HELL_CATAPULT else SIEGE_DAMAGE}
     if attacker["name"] == HELL_CATAPULT:
         cells = {target_pos: HELL_MAIN_DAMAGE}
         behind = cell_behind(origin, target_pos)
@@ -14338,7 +14368,7 @@ def render_board(g, view, readonly=False):
             # Aperçu : toutes les cases que le tir va toucher, en rouge.
             st.session_state["_lw_siege_targets"] = {
                 key(p): {"target_id": target["id"]}
-                for p in siege_impact_cells(attackers[0], target["pos"])
+                for p in siege_impact_cells(g, attackers[0], target["pos"])
             }
             return _lw_impact_previous_render_board(g, view, readonly)
     st.session_state.pop("_lw_siege_targets", None)
@@ -18599,15 +18629,13 @@ UNIT_BONUS = {
                   "N'attaque pas les bases.", "Esquive : traverse les unités ennemies sans dégâts."],
     "Chevalier": ["Piétinement contre les unités d'âge I."],
     "Archer": ["Tir à 1 à 3 cases.", "Flèches enflammées : touche 2 cases voisines."],
-    "Catapulte": ["Arme de siège : tir à 3-4 cases, 4 PF sur la cible et 2 PF à gauche et à droite.",
+    "Catapulte": ["Arme de siège : tir à 3-4 cases, 4 PF sur 1 case.",
+                  "Amélioration Trébuchet : touche 3 cases (2 PF à gauche et à droite).",
                   "1 tir tous les 2 tours ; ne vise pas les unités volantes.",
                   "Ne riposte jamais et ne subit jamais de riposte.",
-                  "Peut devenir Trébuchet (amélioration Trébuchet)."],
-    "Trébuchet": ["Immobile ; tir à 4-5 cases.",
-                  "Tir automatique sur toute unité ennemie (non volante) qui passe à 4-5 cases : 4 PF, 2 PF sur les côtés.",
-                  "Redevient Catapulte en 1 tour pour se déplacer.",
-                  "Ne subit jamais de riposte."],
-    "Catapulte de l'enfer": ["Arme de siège : tir à 3-5 cases, 6 PF sur la cible et la case de derrière.",
+                  ],
+    "Catapulte de l'enfer": ["Arme de siège : tir à 3-5 cases, 6 PF sur 1 case.",
+                             "Amélioration Trébuchet : touche 4 cases (cible et derrière 6 PF, côtés 3 PF).",
                              "1 tour pour s'établir avant de tirer, 1 tour pour redevenir mobile ; jamais de tir automatique.",
                              "Ne vise pas les unités volantes.",
                              "Ne riposte jamais et ne subit jamais de riposte."],
@@ -21199,9 +21227,9 @@ def fx_zone_plan(g, name, args):
             target_pos = tuple(target["pos"])
             damage = float(values["damage"])
             if attacker["name"] in SIEGE_RANGES:
-                cells = {tuple(pos): float(d) for pos, d in siege_impact_cells(attacker, target_pos).items()}
+                cells = {tuple(pos): float(d) for pos, d in siege_impact_cells(g, attacker, target_pos).items()}
                 cells[target_pos] = damage
-                if attacker["name"] == HELL_CATAPULT:
+                if attacker["name"] == HELL_CATAPULT and siege_wide(g, attacker):
                     behind = cell_behind(tuple(attacker["pos"]), target_pos)
                     if behind is not None:
                         cells[tuple(behind)] = damage

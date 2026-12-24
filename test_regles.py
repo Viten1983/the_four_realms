@@ -97,19 +97,27 @@ class HellCatapultTests(RulesTest):
         with self.assertRaises(ValueError):
             self.play(app.establish_catapult, self.cat)
 
-    def test_never_fires_automatically(self):
+    def test_trebuchet_is_no_longer_a_unit(self):
         g = self.bundle["game"]
         g["players"][0]["upgrades"].append("Trébuchet")
         with self.assertRaises(ValueError):
             self.play(app.transform_siege, self.cat)
-        # Ancienne sauvegarde : Catapulte de l'enfer déjà changée en Trébuchet.
-        self.unit(self.cat).update(name=app.TREBUCHET, siege_origin=app.HELL_CATAPULT)
-        mover = self.unit(self.target)
-        app.trebuchet_auto_fire(g, mover, [mover["pos"], mover["pos"]])
-        self.assertEqual(mover["pf"], 10.0)
-        self.unit(self.cat)["siege_origin"] = app.CATAPULT
-        app.trebuchet_auto_fire(g, mover, [mover["pos"], mover["pos"]])
-        self.assertEqual(mover["pf"], 6.0)
+        # Ancienne sauvegarde : un Trébuchet redevient sa catapulte d'origine.
+        self.unit(self.cat).update(name=app.TREBUCHET, siege_origin=app.HELL_CATAPULT, pf=5.0, max_pf=6.0)
+        app.migrate_units(g)
+        self.assertEqual((self.unit(self.cat)["name"], self.unit(self.cat)["pf"]), (app.HELL_CATAPULT, 5.0))
+
+    def test_hits_one_cell_then_four_with_trebuchet(self):
+        g = self.bundle["game"]
+        cat, target = self.unit(self.cat), self.unit(self.target)
+        self.assertEqual(list(app.siege_impact_cells(g, cat, target["pos"])), [tuple(target["pos"])])
+        g["players"][0]["upgrades"].append("Trébuchet")
+        cells = app.siege_impact_cells(g, cat, target["pos"])
+        self.assertIn(tuple(target["pos"]), cells)
+        self.assertEqual(len(cells), 1 + len(app.siege_side_cells(CENTRE, target["pos"]))
+                         + (app.cell_behind(CENTRE, tuple(target["pos"])) is not None))
+        self.assertGreaterEqual(len(cells), 3)
+
 
     def test_ai_establishes_then_fires(self):
         for level in ("intermediaire", "expert"):
@@ -120,6 +128,25 @@ class HellCatapultTests(RulesTest):
                 self.next_turn()
                 app.ai_move_step(self.bundle, 0, level)
                 self.assertEqual(self.unit(self.target)["pf"], 4.0)
+
+
+class CatapultTests(RulesTest):
+    def fire(self, upgrade):
+        g = self.start((app.DERNIERS_NES, app.EXILES))
+        if upgrade:
+            g["players"][0]["upgrades"].append("Trébuchet")
+        cat = app.add_unit(g, 0, app.CATAPULT, CENTRE)["id"]
+        target = app.add_unit(g, 1, "Mammouth dompté", cell(CENTRE, 4))
+        flank = app.siege_side_cells(CENTRE, tuple(target["pos"]))[0]
+        side = app.add_unit(g, 1, "Mammouth dompté", flank)["id"]
+        self.play(app.ranged_attack, cat, target["id"])
+        return self.unit(target["id"])["pf"], self.unit(side)["pf"]
+
+    def test_catapult_hits_only_its_target_without_trebuchet(self):
+        self.assertEqual(self.fire(False), (6.0, 10.0))
+
+    def test_catapult_hits_three_cells_with_trebuchet(self):
+        self.assertEqual(self.fire(True), (6.0, 8.0))
 
 
 class PfColourTests(RulesTest):

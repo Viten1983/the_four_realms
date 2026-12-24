@@ -211,6 +211,7 @@ const MODELS = {
   [DERNIERS_NES]: {
     "Ouvrier": unitSpec("dn_ouvrier", 0.85, 0.8),
     "Guerrier": unitSpec("dn_guerrier"),
+    "Éclaireur": unitSpec("dn_eclaireur", 1.0, 1.0),
     "Archer": unitSpec("dn_archer"),
     "Chevalier": unitSpec("dn_chevalier", 1.15, 1.1),
     "Roi Théobald": unitSpec("dn_roi_theobald", 1.2, 1.1),
