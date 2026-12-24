@@ -10,7 +10,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const SQRT3 = Math.sqrt(3);
 // Image du plateau, calée sur la grille (voir BACKGROUND dans index.html).
-const BG = { href: "assets/plateau.jpg", width: 4096, height: 3072, radius: 104, a1x: 155.5, a1y: 89.5 };
+// Repère du sol (celui de l'ancienne image du plateau, gardé pour les UV).
+const BG = { width: 4096, height: 3072, radius: 104, a1x: 155.5, a1y: 89.5 };
 const TILE_R = 0.965;            // rayon d'une case (un petit joint entre les cases)
 // Plateau plat : toutes les cases au même niveau (pas d'étages) ; le relief
 // vient des montagnes modelées par-dessus et des arbres.
@@ -42,7 +43,7 @@ let host, stage, info, overlay, toolbar;
 let renderer, scene, camera, controls, raycaster;
 let boardGroup, propsGroup, hlLayer, pieceLayer, marksLayer, fxLayer, hoverRing;
 let boardSignature = null;
-let boardTexture = null, textureFailed = false;
+let boardTexture = null;
 let tiles = [];                     // maillages cliquables
 const tileTop = new Map();          // "q,r" -> hauteur du dessus de la case
 const topMaterials = [];            // dessus des cases (texture posée quand elle est chargée)
@@ -139,6 +140,7 @@ const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des m
 const DEFERLANTS = 0;
 const EXILES = 1;
 const DERNIERS_NES = 2;
+const VAGABONDS = 3;
 const unitSpec = (file, height = MODEL_HEIGHT, footprint = 0.9) => ({ path: `assets/units/${file}.glb`, height, footprint });
 const buildingSpec = (file, height = 1.2, footprint = 1.5) => ({ path: `assets/units/${file}.glb`, height, footprint });
 // Deux modèles réunis sur un même socle (chargés séparément, assemblés ensuite).
@@ -163,8 +165,9 @@ const MODELS = {
     "Nid": buildingSpec("d_nid"),
   },
   [EXILES]: {
-    // Manquent encore : Tigre des forêts, Habitations (la base) et Marché
-    // (ils restent en médaillon).
+    "Habitations": buildingSpec("e_habitations", 1.2, 1.55),
+    "Marché": buildingSpec("e_marche"),
+    "Tigre des forêts": unitSpec("e_tigre", 0.95, 1.25),
     "Gobelin": unitSpec("e_gobelin", 0.8, 0.85),
     "Réveil des morts": unitSpec("e_reveil", 1.0, 1.1),
     "Mage des montagnes": unitSpec("e_mage", 1.05, 0.9),
@@ -177,11 +180,33 @@ const MODELS = {
     "Titan Aragnak": unitSpec("e_titan_aragnak", 1.45, 1.45),
     // Une seule pièce, deux héros : les deux figurines côte à côte.
     "Daeron et Finwe": pairSpec(unitSpec("e_daeron"), unitSpec("e_finwe"), 1.1, 1.0),
+    "Daeron": unitSpec("e_daeron"),
+    "Finwe": unitSpec("e_finwe"),
     "Petite grotte": buildingSpec("e_petite_grotte"),
     "Forêt enchantée": buildingSpec("e_foret_enchantee", 1.25, 1.55),
     "Terre des Exilés": buildingSpec("e_terre_exiles"),
     "Grande grotte": buildingSpec("e_grande_grotte", 1.25, 1.55),
     "Repère elfique": buildingSpec("e_repere_elfique", 1.25, 1.55),
+  },
+  [VAGABONDS]: {
+    // Héros (pièces « base » : grand socle et fanion, figurine dessus).
+    "De Marbourg": unitSpec("v_de_marbourg", 1.15, 1.2),
+    "Sayn": unitSpec("v_sayn", 1.1, 1.2),
+    "Wulfoad": unitSpec("v_wulfoad", 1.15, 1.2),
+    "Campbell": unitSpec("v_campbell", 1.15, 1.2),
+    "Aalongue": unitSpec("v_aalongue", 1.15, 1.2),
+    // Unités. Les « Super » reprennent le modèle, en plus grand et cerné de jaune.
+    "Errant": unitSpec("v_errant"),
+    "Super Errant": unitSpec("v_errant", 1.25, 1.1),
+    "Ravageur": unitSpec("v_ravageur", 1.05, 1.0),
+    "Super Ravageur": unitSpec("v_ravageur", 1.25, 1.15),
+    "Sorcier": unitSpec("v_sorcier"),
+    "Agile": unitSpec("v_agile"),
+    "Barbare": unitSpec("v_barbare", 1.1, 1.0),
+    "Voyant": unitSpec("v_voyant"),
+    "Silencieux": unitSpec("v_silencieux"),
+    "Destruction": unitSpec("v_destruction", 1.2, 1.2),
+    "Parfait": unitSpec("v_parfait", 1.15, 1.1),
   },
   [DERNIERS_NES]: {
     "Ouvrier": unitSpec("dn_ouvrier", 0.85, 0.8),
@@ -362,6 +387,36 @@ function modelFloor(spec, scale) {
   return floor;
 }
 
+// Contour jaune des unités « Super » : une copie de la figurine gonflée le
+// long de ses normales (en coordonnées monde), dessinée après elle et
+// seulement là où la figurine n'est pas (stencil) : il ne reste que la
+// silhouette jaune autour du modèle.
+const SUPER_OUTLINE = new THREE.MeshBasicMaterial({
+  color: "#facc15", side: THREE.DoubleSide,
+  stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+});
+SUPER_OUTLINE.userData.shared = true;
+SUPER_OUTLINE.onBeforeCompile = sh => {
+  sh.vertexShader = sh.vertexShader.replace("#include <project_vertex>", `
+    vec4 lwWorld = modelMatrix * vec4(transformed, 1.0);
+    lwWorld.xyz += normalize(mat3(modelMatrix) * normal) * 0.02;
+    vec4 mvPosition = viewMatrix * lwWorld;
+    gl_Position = projectionMatrix * mvPosition;`);
+};
+SUPER_OUTLINE.customProgramCacheKey = () => "lw-super-outline";
+function isSuper(p) { return typeof p.name === "string" && p.name.startsWith("Super "); }
+function superOutline(template) {
+  const hull = template.clone(true);
+  hull.traverse(node => {
+    if (!node.isMesh) return;
+    node.material = SUPER_OUTLINE;
+    node.castShadow = false; node.receiveShadow = false;
+    node.renderOrder = 1;   // après la figurine, qui a marqué le stencil
+  });
+  return hull;
+}
+
 // Copie d'une figurine : géométrie et texture partagées, matériaux propres
 // (pour griser, rendre transparent ou faire disparaître une seule pièce).
 function figurine(template, p) {
@@ -373,6 +428,11 @@ function figurine(template, p) {
       c.userData = {};
       if (p.dimmed) c.color = new THREE.Color("#9ca3af");
       if (p.invisible) { c.transparent = true; c.opacity = 0.6; }
+      if (isSuper(p)) {
+        // La figurine marque le stencil : le contour jaune ne la couvre pas.
+        c.stencilWrite = true; c.stencilRef = 1;
+        c.stencilFunc = THREE.AlwaysStencilFunc; c.stencilZPass = THREE.ReplaceStencilOp;
+      }
       return c;
     };
     node.material = Array.isArray(node.material) ? node.material.map(one) : one(node.material);
@@ -792,7 +852,7 @@ function setInfo(text) { if (info) info.textContent = text; }
 // SCÈNE
 // ------------------------------------------------------------
 function buildScene() {
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
@@ -862,48 +922,202 @@ function buildScene() {
   hoverRing.renderOrder = 3;
   scene.add(hoverRing);
 
-  // Texture du plateau illustré.
-  new THREE.TextureLoader().load(BG.href, loaded => {
-    const tex = boostBoardImage(loaded);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    tex.userData.cached = true;
-    boardTexture = tex;
-    applyBoardTexture();
-  }, undefined, () => {
-    // Image absente : cases colorées et ligne de partage dessinée.
-    textureFailed = true;
-    boardSignature = null;
-    if (args) { buildBoard(args); }
-  });
-
+  // Le sol du plateau n'est plus l'image 2D : il est généré à partir du
+  // terrain des cases (voir makeBoardTexture), à chaque nouvelle carte.
   bindPointer();
   if ("ResizeObserver" in window) new ResizeObserver(resize).observe(host);
   window.addEventListener("resize", resize);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
 }
 
-// Image du plateau un peu plus lumineuse et contrastée en 3D (l'éclairage
-// de la scène, qui éclaire aussi les figurines, reste inchangé).
-// L'image du plateau est rendue telle quelle (l'éclairage suffit désormais).
-const BOARD_BRIGHTNESS = 1.0;
-const BOARD_CONTRAST = 1.0;
-function boostBoardImage(texture) {
-  try {
-    const img = texture.image;
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth || img.width;
-    canvas.height = img.naturalHeight || img.height;
-    const ctx = canvas.getContext("2d");
-    if (!("filter" in ctx)) return texture;          // navigateur sans filtres : image telle quelle
-    ctx.filter = `brightness(${BOARD_BRIGHTNESS}) contrast(${BOARD_CONTRAST})`;
-    ctx.drawImage(img, 0, 0);
-    texture.dispose();
-    return new THREE.CanvasTexture(canvas);
-  } catch (e) {
-    console.warn(e);
-    return texture;
+// ------------------------------------------------------------
+// SOL DU PLATEAU GÉNÉRÉ (sans l'image 2D) : mer et hauts-fonds, plages de
+// sable clair le long des côtes, puis le sol de chaque terrain (prairie,
+// sous-bois, roche, terre aurifère, sol volcanique), et la grille des cases.
+// Même repère que l'ancienne image (BG) : les UV des cases ne changent pas.
+// ------------------------------------------------------------
+const GROUND = { scale: 0.75 };   // 3072 × 2304 pixels pour tout le plateau
+const TILE = 256;
+let noiseTile = null;
+function tileNoise() {
+  if (noiseTile) return noiseTile;
+  // Bruit répétable (fBm) sur une tuile de 256 × 256, réutilisé partout.
+  noiseTile = new Float32Array(TILE * TILE);
+  const P = 8;
+  const np = (x, y, p) => {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const h = (i, j) => hash2(((i % p) + p) % p + 1000, ((j % p) + p) % p + 2000);
+    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  };
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) {
+    let n = 0, amp = 0.5, norm = 0;
+    for (let o = 0, p = P; o < 4; o++, p *= 2) { n += amp * np(x / TILE * p, y / TILE * p, p); norm += amp; amp *= 0.5; }
+    noiseTile[y * TILE + x] = n / norm;
   }
+  return noiseTile;
+}
+const noiseAt = (x, y) => noiseTile[((y | 0) & 255) * TILE + ((x | 0) & 255)];
+
+// Tuile de matière : deux couleurs mêlées par le bruit, plus des taches.
+function groundTile(base, alt, opt = {}) {
+  const n = tileNoise();
+  const c = document.createElement("canvas");
+  c.width = c.height = TILE;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(TILE, TILE);
+  const A = new THREE.Color(base), B = new THREE.Color(alt), col = new THREE.Color();
+  const speck = opt.speck ? new THREE.Color(opt.speck) : null;
+  const crack = opt.crack ? new THREE.Color(opt.crack) : null;
+  for (let y = 0; y < TILE; y++) for (let x = 0; x < TILE; x++) {
+    const i = y * TILE + x;
+    const v = n[i], fine = n[((y * 7) & 255) * TILE + ((x * 7 + 31) & 255)];
+    col.copy(A).lerp(B, clamp((v - 0.5) * (opt.contrast || 1.6) + 0.5 + (fine - 0.5) * 0.35, 0, 1));
+    if (speck && hash2(x + 17, y * 3 + 5) > (opt.speckRate ? 1 - opt.speckRate : 0.965)) col.lerp(speck, 0.55);
+    if (crack) {
+      // Fissures de lave : creux étroits d'un bruit « ridged », lumineux.
+      const r = Math.abs(2 * n[((y * 3) & 255) * TILE + ((x * 3 + 77) & 255)] - 1);
+      col.lerp(crack, 1 - smooth01(0.0, 0.07, r));
+    }
+    img.data[4 * i] = col.r * 255; img.data[4 * i + 1] = col.g * 255; img.data[4 * i + 2] = col.b * 255; img.data[4 * i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+let groundTiles = null;
+function getGroundTiles() {
+  if (groundTiles) return groundTiles;
+  groundTiles = {
+    plain: groundTile("#9cbf62", "#6f9846", { speck: "#c2dc82", speckRate: 0.09, contrast: 1.3 }),
+    forest: groundTile("#5a7536", "#3a5426", { speck: "#6b4a26", speckRate: 0.06 }),
+    mountain: groundTile("#8d8476", "#5f574d", { speck: "#b3aa9b", speckRate: 0.05 }),
+    gold: groundTile("#d6b24e", "#a77b26", { speck: "#fff2a8", speckRate: 0.04 }),
+    mana: groundTile("#3d2a25", "#241714", { crack: "#ff7a1a", contrast: 1.2 }),
+    sea: groundTile("#2c6e9e", "#1d527d", { contrast: 1.2 }),
+    sand: groundTile("#f3e6b8", "#e6d394", { speck: "#fffaf0", speckRate: 0.05, contrast: 1.0 }),
+    wet: groundTile("#d9c48c", "#c4ad74", { contrast: 1.0 }),
+  };
+  return groundTiles;
+}
+const LAND = new Set(["plain", "forest", "mountain", "gold", "mana"]);
+
+function makeBoardTexture(a) {
+  const s = GROUND.scale, R = BG.radius * s;
+  const W = Math.round(BG.width * s), H = Math.round(BG.height * s);
+  const px = (x, z) => [(BG.a1x + x * BG.radius) * s, (BG.a1y + z * BG.radius) * s];
+  const hexPath = (ctx, q, r, rad) => {
+    const c = cellXZ(q, r);
+    const [cx, cy] = px(c.x, c.z);
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const ang = i * Math.PI / 3;
+      const x = cx + rad * Math.cos(ang), y = cy + rad * Math.sin(ang);
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+  };
+  const tiles = getGroundTiles();
+  const kinds = a.cells.map(([q, r]) => terrainKind(a.terrain[keyOf(q, r)], a.resources[keyOf(q, r)]));
+  const make = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; return c; };
+
+  // 1. Sol de chaque case (cases légèrement débordantes : pas de jour).
+  const terrainC = make(), tctx = terrainC.getContext("2d");
+  tctx.fillStyle = tctx.createPattern(tiles.sea, "repeat");
+  tctx.fillRect(0, 0, W, H);
+  a.cells.forEach(([q, r], i) => {
+    const kind = kinds[i];
+    if (!LAND.has(kind)) return;
+    tctx.fillStyle = tctx.createPattern(tiles[kind], "repeat");
+    hexPath(tctx, q, r, R * 1.02); tctx.fill();
+  });
+  // Transitions douces entre terrains voisins.
+  const softC = make(), sctx = softC.getContext("2d");
+  sctx.filter = `blur(${Math.round(R * 0.08)}px)`;
+  sctx.drawImage(terrainC, 0, 0);
+
+  // 2. Masque des terres, flouté : donne la distance à la côte.
+  // (Masque net d'abord, puis flouté d'un bloc : un flou case par case
+  // ferait apparaître du sable entre deux cases de terre.)
+  const sharpC = make(), shctx = sharpC.getContext("2d");
+  shctx.fillStyle = "#000"; shctx.fillRect(0, 0, W, H);
+  shctx.fillStyle = "#fff";
+  a.cells.forEach(([q, r], i) => { if (LAND.has(kinds[i])) { hexPath(shctx, q, r, R * 1.02); shctx.fill(); } });
+  const maskC = make(), mctx = maskC.getContext("2d");
+  mctx.fillStyle = "#000"; mctx.fillRect(0, 0, W, H);
+  mctx.filter = `blur(${Math.round(R * 0.42)}px)`;
+  mctx.drawImage(sharpC, 0, 0);
+
+  // 3. Mélange pixel par pixel : eau profonde → hauts-fonds → écume →
+  // sable mouillé → plage → sol du terrain.
+  const out = make(), octx = out.getContext("2d");
+  const fill = (tile) => { const c = make(), x = c.getContext("2d"); x.fillStyle = x.createPattern(tile, "repeat"); x.fillRect(0, 0, W, H); return x.getImageData(0, 0, W, H).data; };
+  const sand = fill(tiles.sand), wet = fill(tiles.wet);
+  const ter = sctx.getImageData(0, 0, W, H).data;
+  const mask = mctx.getImageData(0, 0, W, H).data;
+  tileNoise();
+  const img = octx.createImageData(W, H), o = img.data;
+  const deep = [24, 78, 120], shallow = [72, 172, 190], foam = [240, 248, 250];
+  const mix = (a1, b1, t) => a1 + (b1 - a1) * t;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = 4 * (y * W + x);
+      // Côte irrégulière : le bruit déplace un peu le rivage.
+      const m = mask[i] / 255 + (noiseAt(x * 0.7, y * 0.7) - 0.5) * 0.16;
+      let r, g, b;
+      if (m < 0.3) {
+        // Eau : hauts-fonds turquoise près des côtes, rides du bruit.
+        const t = smooth01(0.0, 0.28, m);
+        const ripple = (noiseAt(x * 2.1 + 40, y * 1.3) - 0.5) * 22;
+        r = mix(ter[i], shallow[0], t * 0.85) + ripple * 0.4;
+        g = mix(ter[i + 1], shallow[1], t * 0.85) + ripple * 0.6;
+        b = mix(ter[i + 2], shallow[2], t * 0.85) + ripple;
+        const f = smooth01(0.245, 0.295, m) * (0.75 + 0.25 * noiseAt(x * 3, y * 3));   // écume
+        r = mix(r, foam[0], f); g = mix(g, foam[1], f); b = mix(b, foam[2], f);
+      } else if (m < 0.76) {
+        // Plage : sable mouillé au bord de l'eau, puis sable clair.
+        const w = 1 - smooth01(0.3, 0.38, m);
+        r = mix(sand[i], wet[i], w); g = mix(sand[i + 1], wet[i + 1], w); b = mix(sand[i + 2], wet[i + 2], w);
+        // Fondu vers l'herbe en haut de plage.
+        const t = smooth01(0.68, 0.76, m);
+        r = mix(r, ter[i], t); g = mix(g, ter[i + 1], t); b = mix(b, ter[i + 2], t);
+      } else {
+        r = ter[i]; g = ter[i + 1]; b = ter[i + 2];
+      }
+      o[i] = r; o[i + 1] = g; o[i + 2] = b; o[i + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+
+  // 4. Grille des cases : fine et sombre sur terre, claire sur l'eau.
+  octx.lineJoin = "round";
+  a.cells.forEach(([q, r], i) => {
+    const land = LAND.has(kinds[i]);
+    octx.strokeStyle = land ? "rgba(28,32,16,0.42)" : "rgba(255,255,255,0.16)";
+    octx.lineWidth = land ? Math.max(1.5, R * 0.035) : Math.max(1, R * 0.025);
+    hexPath(octx, q, r, R); octx.stroke();
+  });
+  // Ligne de partage du plateau (A17 → Y1), en pointillés.
+  const [x1, y1] = px(cellXZ(0, 16).x, cellXZ(0, 16).z), [x2, y2] = px(cellXZ(24, -12).x, cellXZ(24, -12).z);
+  octx.setLineDash([R * 0.45, R * 0.3]);
+  octx.strokeStyle = "rgba(15,15,15,0.8)";
+  octx.lineWidth = Math.max(2, R * 0.07);
+  octx.beginPath(); octx.moveTo(x1, y1); octx.lineTo(x2, y2); octx.stroke();
+
+  const tex = new THREE.CanvasTexture(out);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 1;
+  tex.userData.cached = true;
+  return tex;
+}
+// Sol régénéré seulement si la carte change (pas pour une mine qui s'épuise).
+let groundSignature = null;
+function refreshBoardTexture(a) {
+  const sig = JSON.stringify([a.cells.length, a.terrain, Object.entries(a.resources).map(([k, v]) => [k, v && v[0]])]);
+  if (sig === groundSignature && boardTexture) return;
+  groundSignature = sig;
+  if (boardTexture) boardTexture.dispose();
+  boardTexture = makeBoardTexture(a);
 }
 function applyBoardTexture() {
   if (!boardTexture) return;
@@ -1051,6 +1265,7 @@ function buildBoard(a) {
     topColorMats[kind] = new THREE.MeshStandardMaterial({ color: top, roughness: 0.82 });
     topMaterials.push(topColorMats[kind]);
   }
+  refreshBoardTexture(a);
   applyBoardTexture();
 
   const props = { pines: [], oaks: [], bushes: [], ingots: [], flasks: [] };
@@ -1150,13 +1365,6 @@ function buildBoard(a) {
   buildResources(props, instanced);
   buildMountains(a);
 
-  // Sans image : la ligne noire en pointillés (A17 → Y1) qui partage le plateau.
-  if (textureFailed) {
-    const a1 = world([0, 16], 0.02), a2 = world([24, -12], 0.02);
-    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a1, a2]), new THREE.LineDashedMaterial({ color: "#000000", dashSize: 0.4, gapSize: 0.3 }));
-    line.computeLineDistances();
-    boardGroup.add(line);
-  }
 }
 
 // ------------------------------------------------------------
@@ -1669,6 +1877,7 @@ function makeToken(p, selected) {
       fig.position.y = 0.1;
       // Chaque camp regarde vers l'adversaire.
       fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (spec.parts ? 0 : (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5);
+      if (isSuper(p)) fig.add(superOutline(model));
       group.add(fig);
       group.userData.bob = fig;
     }
