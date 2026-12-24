@@ -1003,7 +1003,7 @@ function buildBoard(a) {
   }
   applyBoardTexture();
 
-  const props = { trunks: [], leaves: [], leaves2: [] };
+  const props = { pines: [], oaks: [], bushes: [], ingots: [], flasks: [] };
   const merged = {};
   const dummy = new THREE.Object3D();
   for (const [q, r] of a.cells) {
@@ -1041,15 +1041,8 @@ function buildBoard(a) {
     geo.dispose();
 
     // Décors 3D.
-    if (kind === "forest") {
-      for (let i = 0; i < 3; i++) {
-        const ang = (i / 3) * Math.PI * 2 + rand(q, r, i) * 1.2;
-        const d = 0.55 + rand(q, r, i + 9) * 0.15;
-        const s = 0.8 + rand(q, r, i + 20) * 0.5;
-        const tx = x + Math.cos(ang) * d, tz = z + Math.sin(ang) * d;
-        props.trunks.push([tx, h, tz, s]); props.leaves.push([tx, h, tz, s]); props.leaves2.push([tx, h, tz, s]);
-      }
-    }
+    if (kind === "forest") forestTrees(props, q, r, x, z, h);
+    else if (resource && resource[1] > 0) (resource[0] === "gold" ? props.ingots : props.flasks).push([x, h, z, resource[1], q, r]);
   }
 
   for (const [kind, b] of Object.entries(merged)) {
@@ -1069,19 +1062,42 @@ function buildBoard(a) {
     tiles.push(mesh);
   }
 
-  const instanced = (geo, mat, list, place, castShadow = true) => {
+  // Décors en instances : une liste de [x, y, z, échelle, rotation, teinte].
+  const tint = new THREE.Color();
+  const instanced = (geo, mat, list, castShadow = true, colors = null) => {
     if (!list.length) return;
     const mesh = new THREE.InstancedMesh(geo, mat, list.length);
-    list.forEach((item, i) => { place(dummy, item); dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix); });
+    list.forEach((t, i) => {
+      dummy.position.set(t[0], t[1], t[2]);
+      dummy.rotation.set(0, t[4] || 0, 0);
+      dummy.scale.setScalar(t[3]);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      if (colors) mesh.setColorAt(i, tint.copy(colors[0]).lerp(colors[1], t[5] || 0));
+    });
     mesh.castShadow = castShadow; mesh.receiveShadow = true;
     propsGroup.add(mesh);
   };
-  const trunkGeo = new THREE.CylinderGeometry(0.025, 0.035, 0.14, 6).translate(0, 0.07, 0);
-  const leafGeo = new THREE.ConeGeometry(0.15, 0.3, 7).translate(0, 0.26, 0);
-  const leaf2Geo = new THREE.ConeGeometry(0.11, 0.24, 7).translate(0, 0.42, 0);
-  instanced(trunkGeo, new THREE.MeshStandardMaterial({ color: "#5b3a1e" }), props.trunks, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); d.rotation.set(0, 0, 0); });
-  instanced(leafGeo, new THREE.MeshStandardMaterial({ color: "#2f6b32", flatShading: true }), props.leaves, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); });
-  instanced(leaf2Geo, new THREE.MeshStandardMaterial({ color: "#3f8a45", flatShading: true }), props.leaves2, (d, [x, y, z, s]) => { d.position.set(x, y, z); d.scale.setScalar(s); });
+  const leafMat = () => new THREE.MeshStandardMaterial({ color: "#ffffff", flatShading: true, roughness: 0.9 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: "#4e3219", roughness: 0.95 });
+  const pineDark = [new THREE.Color("#1f4d25"), new THREE.Color("#3d7a3a")];
+  const oakGreen = [new THREE.Color("#2f6a2c"), new THREE.Color("#6a9a3a")];
+  // Sapins : tronc et trois étages de feuillage.
+  instanced(new THREE.CylinderGeometry(0.018, 0.028, 0.16, 5).translate(0, 0.08, 0), trunkMat, props.pines);
+  instanced(new THREE.ConeGeometry(0.16, 0.26, 7).translate(0, 0.2, 0), leafMat(), props.pines, true, pineDark);
+  instanced(new THREE.ConeGeometry(0.125, 0.22, 7).translate(0, 0.33, 0), leafMat(), props.pines, true, pineDark);
+  instanced(new THREE.ConeGeometry(0.085, 0.18, 7).translate(0, 0.45, 0), leafMat(), props.pines, true, pineDark);
+  // Feuillus : tronc et houppier en boules facettées.
+  instanced(new THREE.CylinderGeometry(0.022, 0.032, 0.2, 5).translate(0, 0.1, 0), trunkMat, props.oaks);
+  const crown = mergeGeos([
+    new THREE.IcosahedronGeometry(0.15, 0).translate(0, 0.3, 0),
+    new THREE.IcosahedronGeometry(0.11, 0).translate(0.08, 0.24, 0.05),
+    new THREE.IcosahedronGeometry(0.1, 0).translate(-0.07, 0.26, -0.06),
+  ]);
+  instanced(crown, leafMat(), props.oaks, true, oakGreen);
+  // Sous-bois : buissons bas.
+  instanced(new THREE.IcosahedronGeometry(0.07, 0).scale(1, 0.7, 1).translate(0, 0.04, 0), leafMat(), props.bushes, false, [new THREE.Color("#244d22"), new THREE.Color("#4f7d2e")]);
+  buildResources(props, instanced);
   buildMountains(a);
 
   // Sans image : la ligne noire en pointillés (A17 → Y1) qui partage le plateau.
@@ -1090,6 +1106,126 @@ function buildBoard(a) {
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a1, a2]), new THREE.LineDashedMaterial({ color: "#000000", dashSize: 0.4, gapSize: 0.3 }));
     line.computeLineDistances();
     boardGroup.add(line);
+  }
+}
+
+// ------------------------------------------------------------
+// FORÊTS : une futaie serrée de sapins et de feuillus, sur une grille
+// commune à tout le plateau (les forêts voisines se rejoignent sans
+// lisière), avec une petite clairière au centre pour la pièce.
+// ------------------------------------------------------------
+const FOREST_STEP = 0.19;
+function insideHex(ox, oz, margin) {
+  for (const [nx, nz] of HEX_NORMALS) if (Math.abs(ox * nx + oz * nz) > INRADIUS - margin) return false;
+  return true;
+}
+function forestTrees(props, q, r, x, z, h) {
+  const i0 = Math.floor((x - 1) / FOREST_STEP), i1 = Math.ceil((x + 1) / FOREST_STEP);
+  const j0 = Math.floor((z - 1) / FOREST_STEP), j1 = Math.ceil((z + 1) / FOREST_STEP);
+  for (let i = i0; i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
+      // Point de grille décalé au hasard (rangées en quinconce).
+      const px = (i + (j & 1) * 0.5 + (hash2(i, j) - 0.5) * 0.8) * FOREST_STEP;
+      const pz = (j + (hash2(j + 911, i) - 0.5) * 0.8) * FOREST_STEP;
+      const ox = px - x, oz = pz - z;
+      if (!insideHex(ox, oz, 0.03)) continue;
+      const d = Math.hypot(ox, oz);
+      if (d < 0.3) continue;                       // clairière de la pièce
+      const rot = hash2(i * 3 + 1, j * 5 + 2) * Math.PI * 2;
+      const shade = hash2(i + 77, j - 31);
+      const pick = hash2(i - 13, j + 57);
+      // Les arbres grandissent vers la lisière de la case.
+      const grow = 0.55 + 0.5 * smooth01(0.3, 0.75, d);
+      const s = grow * (0.8 + hash2(i + 5, j + 3) * 0.45);
+      if (pick < 0.18 && d < 0.6) props.bushes.push([px, h, pz, 0.8 + shade * 0.6, rot, shade]);
+      else if (pick < 0.62) props.pines.push([px, h, pz, s, rot, shade]);
+      else props.oaks.push([px, h, pz, s * 0.95, rot, shade]);
+      // Buissons entre les troncs.
+      if (hash2(i + 401, j + 17) > 0.55) {
+        const bx = px + (hash2(i, j + 3) - 0.5) * FOREST_STEP, bz = pz + (hash2(i + 3, j) - 0.5) * FOREST_STEP;
+        if (insideHex(bx - x, bz - z, 0.02) && Math.hypot(bx - x, bz - z) > 0.28) props.bushes.push([bx, h, bz, 0.6 + shade * 0.5, rot, 1 - shade]);
+      }
+    }
+  }
+}
+
+// Fusion de géométries non indexées (position et normale).
+function mergeGeos(geos) {
+  const pos = [], nor = [];
+  for (const g of geos) {
+    const src = g.index ? g.toNonIndexed() : g;
+    pos.push(...src.attributes.position.array); nor.push(...src.attributes.normal.array);
+    if (src !== g) src.dispose();
+    g.dispose();
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  return geo;
+}
+
+// ------------------------------------------------------------
+// RESSOURCES : lingots d'or empilés et fioles de mana orange, une par
+// unité de ressource (Or x3 = 3 lingots), au bas de la case comme en 2D.
+// ------------------------------------------------------------
+function buildResources(props, instanced) {
+  const env = modelEnvironment();
+  // Lingots : pyramide (rangée du bas la plus longue), un peu de désordre.
+  const ingots = [];
+  for (const [x, h, z, n, q, r] of props.ingots) {
+    const base = Math.max(1, Math.ceil((Math.sqrt(8 * n + 1) - 1) / 2));
+    let left = n, level = 0;
+    while (left > 0 && base - level > 0) {
+      const count = Math.min(left, base - level);
+      for (let i = 0; i < count; i++) {
+        const k = ingots.length;
+        ingots.push([
+          x + (i - (count - 1) / 2) * 0.25 + (rand(q, r, 90 + k) - 0.5) * 0.02,
+          h + level * 0.09, z + 0.5 + (rand(q, r, 110 + k) - 0.5) * 0.03,
+          1, (rand(q, r, 130 + k) - 0.5) * 0.14,
+        ]);
+      }
+      left -= count; level++;
+    }
+  }
+  if (ingots.length) {
+    const geo = new THREE.BoxGeometry(0.24, 0.09, 0.125).translate(0, 0.045, 0);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) if (p.getY(i) > 0.06) p.setXYZ(i, p.getX(i) * 0.8, p.getY(i), p.getZ(i) * 0.68);
+    geo.computeVertexNormals();
+    const gold = new THREE.MeshStandardMaterial({ color: "#e0a526", metalness: 0.9, roughness: 0.32, emissive: "#3a2200", emissiveIntensity: 0.3, flatShading: true });
+    if (env) { gold.envMap = env; gold.envMapIntensity = 0.9; }
+    instanced(geo, gold, ingots);
+  }
+  // Fioles : panse ronde au liquide orange lumineux, col clair, bouchon.
+  const flasks = [];
+  for (const [x, h, z, n, q, r] of props.flasks) {
+    const perRow = 3;
+    for (let k = 0; k < n; k++) {
+      const row = Math.floor(k / perRow), inRow = Math.min(perRow, n - row * perRow);
+      const col = k % perRow;
+      flasks.push([
+        x + (col - (inRow - 1) / 2) * 0.24 + row * 0.12,
+        h, z + 0.5 - row * 0.24 + (rand(q, r, 150 + k) - 0.5) * 0.03,
+        1.45 + rand(q, r, 170 + k) * 0.15, 0,   // reflet tourné vers le joueur
+      ]);
+    }
+  }
+  if (flasks.length) {
+    const liquid = new THREE.MeshStandardMaterial({ color: "#d94e00", emissive: "#a82800", emissiveIntensity: 0.4, roughness: 0.35, metalness: 0.0 });
+    const glass = new THREE.MeshStandardMaterial({ color: "#fbe3cf", roughness: 0.2, metalness: 0.0, transparent: true, opacity: 0.85 });
+    const shell = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.05, metalness: 0.0, transparent: true, opacity: 0.12, depthWrite: false });
+    const cork = new THREE.MeshStandardMaterial({ color: "#8b5a2b", roughness: 0.9 });
+    const shine = new THREE.MeshBasicMaterial({ color: "#fff4d6" });
+    if (env) { glass.envMap = env; shell.envMap = env; shell.envMapIntensity = 0.8; }
+    instanced(new THREE.SphereGeometry(0.062, 18, 14).translate(0, 0.066, 0), liquid, flasks);
+    instanced(new THREE.SphereGeometry(0.07, 18, 14).translate(0, 0.072, 0), shell, flasks, false);
+    instanced(new THREE.CylinderGeometry(0.026, 0.03, 0.07, 12).translate(0, 0.165, 0), glass, flasks);
+    instanced(new THREE.CylinderGeometry(0.036, 0.036, 0.012, 14).translate(0, 0.2, 0), glass, flasks);
+    instanced(new THREE.CylinderGeometry(0.03, 0.026, 0.035, 10).translate(0, 0.222, 0), cork, flasks);
+    // Reflet sur la panse et bulles, comme sur la fiole 2D.
+    instanced(new THREE.SphereGeometry(0.016, 8, 6).scale(0.7, 1.3, 0.5).translate(-0.035, 0.1, 0.058), shine, flasks, false);
+    instanced(new THREE.SphereGeometry(0.008, 6, 5).translate(0.03, 0.05, 0.06), shine, flasks, false);
   }
 }
 
@@ -1167,7 +1303,53 @@ function buildFrame(imgW, imgH) {
 // forment une seule chaîne, et le cœur de chaque case garde un replat pour
 // la pièce qui s'y tient.
 // ------------------------------------------------------------
-const MOUNTAIN_AMP = 1.35;
+const MOUNTAIN_AMP = 0.9;   // un tiers plus basses qu'avant (1,35)
+
+// Texture de roche procédurale et répétable (pas de raccord visible) :
+// grain, strates inclinées, fissures sombres et éclats clairs. Elle module
+// la couleur de la roche, échantillonnée en triplanaire dans le shader.
+let rockTex = null;
+function rockTexture() {
+  if (rockTex) return rockTex;
+  const S = 512, P = 16;
+  const noiseP = (x, y, p) => {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const h = (i, j) => hash2(((i % p) + p) % p, ((j % p) + p) % p);
+    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  };
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(S, S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      let n = 0, amp = 0.5, norm = 0;
+      for (let o = 0, p = P / 4; o < 5; o++, p *= 2) { n += amp * noiseP(u * p + o * 3.1, v * p, p); norm += amp; amp *= 0.5; }
+      n /= norm;
+      // Strates : bandes légèrement ondulées.
+      const strata = 0.5 + 0.5 * Math.sin((v * 22 + u * 4 + noiseP(u * 8, v * 8, 8) * 2.2) * Math.PI);
+      // Fissures : creux étroits d'un bruit « ridged ».
+      const cr = Math.abs(2 * noiseP(u * 12 + 7, v * 12, 12) - 1);
+      const crack = 1 - smooth01(0, 0.06, cr);
+      let l = 0.62 + (n - 0.5) * 0.75 + (strata - 0.5) * 0.14 - crack * 0.45;
+      if (hash2(x * 7 + 1, y * 13 + 5) > 0.985) l += 0.18;   // éclats
+      l = clamp(l, 0.12, 1.15);
+      const i = 4 * (y * S + x);
+      img.data[i] = clamp(255 * l * 1.03, 0, 255);
+      img.data[i + 1] = clamp(255 * l, 0, 255);
+      img.data[i + 2] = clamp(255 * l * 0.94, 0, 255);
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  rockTex = new THREE.CanvasTexture(canvas);
+  rockTex.wrapS = rockTex.wrapT = THREE.RepeatWrapping;
+  rockTex.anisotropy = 4;
+  return rockTex;
+}
 const HEX_NORMALS = [30, 90, 150].map(d => [Math.cos(d * Math.PI / 180), Math.sin(d * Math.PI / 180)]);
 const INRADIUS = SQRT3 / 2;
 
@@ -1332,15 +1514,26 @@ function buildMountains(a) {
   geo.setAttribute("aRock", new THREE.BufferAttribute(rock, 4));
   geo.computeBoundingSphere();
   const mat = new THREE.MeshStandardMaterial({ color: TERRAIN_COLORS.mountain[0], roughness: 0.93, flatShading: true });
+  const rockMap = rockTexture();
   mat.onBeforeCompile = sh => {
+    sh.uniforms.uRockMap = { value: rockMap };
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute vec4 aRock;\nvarying vec4 vRock;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRock = aRock;");
+      .replace("#include <common>", "#include <common>\nattribute vec4 aRock;\nvarying vec4 vRock;\nvarying vec3 vRockPos;\nvarying vec3 vRockNor;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRock = aRock;\nvRockPos = position;\nvRockNor = normal;");
+    // Roche en triplanaire : la texture suit la pente sans s'étirer sur
+    // les flancs ; deux échelles mélangées évitent la répétition. La neige
+    // (couleur très claire) n'en garde qu'un léger grain.
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec4 vRock;")
-      .replace("#include <map_fragment>", "#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vRock.rgb, vRock.a);");
+      .replace("#include <common>", "#include <common>\nuniform sampler2D uRockMap;\nvarying vec4 vRock;\nvarying vec3 vRockPos;\nvarying vec3 vRockNor;\n" +
+        "vec3 rockTri(vec3 p, vec3 w) { return texture2D(uRockMap, p.zy).rgb * w.x + texture2D(uRockMap, p.xz).rgb * w.y + texture2D(uRockMap, p.xy).rgb * w.z; }")
+      .replace("#include <map_fragment>", "#include <map_fragment>\n" +
+        "vec3 rw = pow(abs(normalize(vRockNor)), vec3(4.0)); rw /= (rw.x + rw.y + rw.z);\n" +
+        "vec3 rt = rockTri(vRockPos * 0.9, rw) * 0.6 + rockTri(vRockPos * 2.7 + 0.37, rw) * 0.4;\n" +
+        "float snowy = smoothstep(0.78, 0.9, dot(vRock.rgb, vec3(0.333)));\n" +
+        "vec3 rockCol = vRock.rgb * mix(rt * 1.45, mix(vec3(1.0), rt * 1.2, 0.25), snowy);\n" +
+        "diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, vRock.a);");
   };
-  mat.customProgramCacheKey = () => "lw-mountain";
+  mat.customProgramCacheKey = () => "lw-mountain-rock";
   topMaterials.push(mat);
   if (boardTexture) { mat.map = boardTexture; mat.color.set("#ffffff"); }
   const mesh = new THREE.Mesh(geo, mat);
