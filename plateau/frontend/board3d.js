@@ -137,9 +137,12 @@ function clearGroup(group) {
 const MODEL_HEIGHT = 1.05;       // hauteur de référence d'une unité
 const PEDESTAL_SCALE = 0.5;      // socle des figurines : moitié du socle des médaillons
 const DEFERLANTS = 0;
+const EXILES = 1;
 const DERNIERS_NES = 2;
 const unitSpec = (file, height = MODEL_HEIGHT, footprint = 0.9) => ({ path: `assets/units/${file}.glb`, height, footprint });
 const buildingSpec = (file, height = 1.2, footprint = 1.5) => ({ path: `assets/units/${file}.glb`, height, footprint });
+// Deux modèles réunis sur un même socle (chargés séparément, assemblés ensuite).
+const pairSpec = (a, b, height, footprint) => ({ path: `pair:${a.path}+${b.path}`, parts: [a, b], height, footprint, pedestal: 0.9 });
 const MODELS = {
   [DEFERLANTS]: {
     "Déferlant": unitSpec("d_deferlant"),
@@ -158,6 +161,27 @@ const MODELS = {
     "Galerie d'enragés": buildingSpec("d_galerie_enrages"),
     "Marais d'aspergeurs": buildingSpec("d_marais_aspergeurs", 1.1, 1.6),
     "Nid": buildingSpec("d_nid"),
+  },
+  [EXILES]: {
+    // Manquent encore : Tigre des forêts, Habitations (la base) et Marché
+    // (ils restent en médaillon).
+    "Gobelin": unitSpec("e_gobelin", 0.8, 0.85),
+    "Réveil des morts": unitSpec("e_reveil", 1.0, 1.1),
+    "Mage des montagnes": unitSpec("e_mage", 1.05, 0.9),
+    "Aramil": unitSpec("e_aramil", 1.15, 1.0),
+    "Elfe": unitSpec("e_elfe", 1.05, 0.9),
+    "Dragon": unitSpec("e_dragon", 1.3, 1.45),
+    "Nain des montagnes": unitSpec("e_nain", 0.85, 0.9),
+    "Golem de pierre": unitSpec("e_golem", 1.2, 1.15),
+    "Mammouth dompté": unitSpec("e_mammouth", 1.25, 1.4),
+    "Titan Aragnak": unitSpec("e_titan_aragnak", 1.45, 1.45),
+    // Une seule pièce, deux héros : les deux figurines côte à côte.
+    "Daeron et Finwe": pairSpec(unitSpec("e_daeron"), unitSpec("e_finwe"), 1.1, 1.0),
+    "Petite grotte": buildingSpec("e_petite_grotte"),
+    "Forêt enchantée": buildingSpec("e_foret_enchantee", 1.25, 1.55),
+    "Terre des Exilés": buildingSpec("e_terre_exiles"),
+    "Grande grotte": buildingSpec("e_grande_grotte", 1.25, 1.55),
+    "Repère elfique": buildingSpec("e_repere_elfique", 1.25, 1.55),
   },
   [DERNIERS_NES]: {
     "Ouvrier": unitSpec("dn_ouvrier", 0.85, 0.8),
@@ -209,7 +233,33 @@ function modelEnvironment() {
 }
 // Modèle chargé une fois par fichier, ramené à une hauteur de 1, centré et
 // posé au sol ; chaque pièce l'agrandit ensuite selon sa fiche (modelScale).
+function loadPair(spec) {
+  let entry = modelCache.get(spec.path);
+  if (entry && entry.state !== "loading") return entry.state === "ok" ? entry.template : null;
+  if (!entry) { entry = { state: "loading", template: null, width: 1, sx: 1, sz: 1 }; modelCache.set(spec.path, entry); }
+  const parts = spec.parts.map(loadModel);
+  const states = spec.parts.map(s => modelCache.get(s.path).state);
+  if (states.includes("failed")) { entry.state = "failed"; return null; }
+  if (parts.includes(null)) return null;
+  // Côte à côte sur l'axe x, un peu en quinconce, chacun de hauteur 1.
+  const wrap = new THREE.Group();
+  const widths = spec.parts.map(s => modelCache.get(s.path).sx);
+  const gap = -0.12;   // épaule contre épaule, sur le petit socle
+  let x = -(widths[0] + widths[1] + gap) / 2;
+  parts.forEach((tpl, i) => {
+    const c = tpl.clone(true);
+    c.position.set(x + widths[i] / 2, 0, i ? -0.12 : 0.12);
+    x += widths[i] + gap;
+    wrap.add(c);
+  });
+  const size = new THREE.Box3().setFromObject(wrap).getSize(new THREE.Vector3());
+  entry.sx = size.x; entry.sz = size.z; entry.width = Math.max(size.x, size.z);
+  entry.template = wrap;
+  entry.state = "ok";
+  return wrap;
+}
 function loadModel(spec) {
+  if (spec.parts) return loadPair(spec);
   const path = spec.path;
   let entry = modelCache.get(path);
   if (!entry) {
@@ -1180,8 +1230,8 @@ function buildResources(props, instanced) {
       for (let i = 0; i < count; i++) {
         const k = ingots.length;
         ingots.push([
-          x + (i - (count - 1) / 2) * 0.25 + (rand(q, r, 90 + k) - 0.5) * 0.02,
-          h + level * 0.09, z + 0.5 + (rand(q, r, 110 + k) - 0.5) * 0.03,
+          x + (i - (count - 1) / 2) * 0.37 + (rand(q, r, 90 + k) - 0.5) * 0.03,
+          h + level * 0.14, z + 0.45 + (rand(q, r, 110 + k) - 0.5) * 0.03,
           1, (rand(q, r, 130 + k) - 0.5) * 0.14,
         ]);
       }
@@ -1189,9 +1239,9 @@ function buildResources(props, instanced) {
     }
   }
   if (ingots.length) {
-    const geo = new THREE.BoxGeometry(0.24, 0.09, 0.125).translate(0, 0.045, 0);
+    const geo = new THREE.BoxGeometry(0.35, 0.14, 0.17).translate(0, 0.07, 0);
     const p = geo.attributes.position;
-    for (let i = 0; i < p.count; i++) if (p.getY(i) > 0.06) p.setXYZ(i, p.getX(i) * 0.8, p.getY(i), p.getZ(i) * 0.68);
+    for (let i = 0; i < p.count; i++) if (p.getY(i) > 0.1) p.setXYZ(i, p.getX(i) * 0.8, p.getY(i), p.getZ(i) * 0.68);
     geo.computeVertexNormals();
     const gold = new THREE.MeshStandardMaterial({ color: "#e0a526", metalness: 0.9, roughness: 0.32, emissive: "#3a2200", emissiveIntensity: 0.3, flatShading: true });
     if (env) { gold.envMap = env; gold.envMapIntensity = 0.9; }
@@ -1205,9 +1255,9 @@ function buildResources(props, instanced) {
       const row = Math.floor(k / perRow), inRow = Math.min(perRow, n - row * perRow);
       const col = k % perRow;
       flasks.push([
-        x + (col - (inRow - 1) / 2) * 0.24 + row * 0.12,
-        h, z + 0.5 - row * 0.24 + (rand(q, r, 150 + k) - 0.5) * 0.03,
-        1.45 + rand(q, r, 170 + k) * 0.15, 0,   // reflet tourné vers le joueur
+        x + (col - (inRow - 1) / 2) * 0.37 + row * 0.18,
+        h, z + 0.45 - row * 0.36 + (rand(q, r, 150 + k) - 0.5) * 0.03,
+        2.35 + rand(q, r, 170 + k) * 0.2, 0,   // reflet tourné vers le joueur
       ]);
     }
   }
@@ -1602,7 +1652,8 @@ function makeToken(p, selected) {
   } else if (model || waiting) {
     const pedestal = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: p.dimmed ? "#9ca3af" : colors.fill, roughness: 0.45, metalness: 0.25 }));
     pedestal.position.y = 0.05;
-    pedestal.scale.set(PEDESTAL_SCALE, 1, PEDESTAL_SCALE);   // socle réduit sous les figurines
+    const ps = (spec && spec.pedestal) || PEDESTAL_SCALE;
+    pedestal.scale.set(ps, 1, ps);   // socle réduit sous les figurines (plus large pour un duo)
     group.userData.smallBase = true;
     pedestal.castShadow = true; pedestal.receiveShadow = true;
     group.add(pedestal);
@@ -1617,7 +1668,7 @@ function makeToken(p, selected) {
       fig.scale.setScalar(k);
       fig.position.y = 0.1;
       // Chaque camp regarde vers l'adversaire.
-      fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5;
+      fig.rotation.y = (p.owner === 0 ? 0 : Math.PI) + (spec.parts ? 0 : (rand(Number(p.id) || 0, 7, 3) - 0.5) * 0.5);
       group.add(fig);
       group.userData.bob = fig;
     }
