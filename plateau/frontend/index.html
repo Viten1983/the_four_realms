@@ -768,7 +768,8 @@
       // Points de force en blanc, en bas.
       whiteText(group, x + 5, y + H - 9, `${piece.pf} PF`, 12);
       let status = null;
-      if (piece.frozen_until_turn && piece.frozen_until_turn >= args.turn) status = "❄ GELÉ";
+      if (healCross(group, piece, x - H + 3, y - H + 3)) status = healStatus(piece);
+      else if (piece.frozen_until_turn && piece.frozen_until_turn >= args.turn) status = "❄ GELÉ";
       else if (piece.attack_order && piece.attack_order.turn === args.turn) status = "⚔ A FRAPPÉ";
       else if (piece.wait > 0) status = `ATTENTE ${piece.wait}`;
       else if (piece.reload > 0) status = `RECHARGE ${piece.reload}`;
@@ -821,7 +822,8 @@
         whiteText(group, x, y + R - 22, `⚔ +${String(piece.attack_bonus).replace(".", ",")} ATT`, 8);
       }
       let status = null;
-      if (piece.frozen_until_turn && piece.frozen_until_turn >= args.turn) status = "❄ GELÉ";
+      if (healCross(group, piece, x + R * 0.7, y - R * 0.7)) status = healStatus(piece);
+      else if (piece.frozen_until_turn && piece.frozen_until_turn >= args.turn) status = "❄ GELÉ";
       else if (piece.invisible && !piece.planted) status = "👻 INVISIBLE";
       else if (piece.wait > 0) status = `ATTENTE ${piece.wait}`;
       else if (piece.established) status = piece.reload > 0 ? `ÉTABLIE · RECHARGE ${piece.reload}` : "ÉTABLIE";
@@ -830,6 +832,17 @@
       else if (piece.blocked) status = "BLOQUÉ";
       else if (piece.cargo && piece.cargo.length) status = `${piece.cargo.length} À BORD`;
       if (status) whiteText(group, x, y + R - (piece.attack_bonus ? 32 : 22), status, 7.5);
+    }
+
+    // Héros soigné en attaquant ce tour : croix de soin verte, visible par tous.
+    function healCross(group, piece, cx, cy) {
+      if (!(piece.healed_turn === args.turn && piece.healed_amount > 0)) return false;
+      group.appendChild(svgNode("circle", { class: "token", cx, cy, r: 10, fill: "#16a34a", stroke: "#ffffff", "stroke-width": 2 }));
+      addText(group, cx, cy + 0.5, "✚", 12, "#ffffff");
+      return true;
+    }
+    function healStatus(piece) {
+      return `✚ SOIGNÉ +${String(piece.healed_amount).replace(".", ",")} PF`;
     }
 
     // Contre l'IA : ce qu'elle a fait ce tour (déplacé, recruté, construit).

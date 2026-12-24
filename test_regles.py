@@ -200,6 +200,35 @@ class HeroProductionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.move_hero(self.g, 0, self.hero["id"], self.far_cell())
 
+    def test_wulfoad_and_de_marbourg_cannot_attack(self):
+        for name in ("Wulfoad", "De Marbourg"):
+            hero = next(e for e in self.g["entities"] if e.get("name") == name and e["owner"] == 0)
+            self.assertFalse(app.hero_can_attack(hero))
+            self.assertEqual(app.hero_attack_plan(self.g, hero), {})
+
+    def test_attacking_hero_heals_fully_and_keeps_it_after_reveal(self):
+        bundle = app.new_bundle(0, 0, 0, "bases", (app.VAGABONDS, app.EXILES))
+        g = bundle["game"]
+        g.update(phase="build", active=0, ready=[], passed=[])
+        sayn = next(e for e in g["entities"] if e.get("name") == "Sayn" and e["owner"] == 0)
+        sayn["pf"] = sayn["max_pf"] - 2
+        here = tuple(sayn["pos"])
+        spot = next(p for p in app.neighbors(here) if app.free_recruit_cell(g, p))
+        app.add_unit(g, 1, "Gobelin", spot)
+        app.ensure_draft(bundle)
+        draft = bundle["draft"]
+        enemy = next(e for e in draft["entities"] if e["owner"] == 1 and tuple(e["pos"]) == spot)
+        app.set_hero_attack(draft, 0, sayn["id"], enemy["id"])
+        mine = next(e for e in draft["entities"] if e["id"] == sayn["id"])
+        self.assertEqual(mine["pf"], mine["max_pf"])
+        self.assertEqual(mine["healed_turn"], draft["turn"])
+        app.commit_plan(bundle)          # siège 0 valide
+        app.commit_plan(bundle)          # siège 1 valide : dévoilement
+        self.assertEqual(bundle["game"]["phase"], "move")
+        after = next(e for e in bundle["game"]["entities"] if e["id"] == sayn["id"])
+        self.assertEqual(after["pf"], after["max_pf"])
+        self.assertEqual(after.get("healed_turn"), bundle["game"]["turn"])
+
     def test_with_multitasking_hero_moves_then_produces(self):
         dest = sorted(app.hero_destinations(self.g, self.hero))[0]
         app.move_hero(self.g, 0, self.hero["id"], dest)

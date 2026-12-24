@@ -24249,5 +24249,39 @@ AGE_REFERENCE["Vagabonds"][1] = [
 ]
 
 
+# ============================================================
+# HÉROS : WULFOAD N'ATTAQUE PAS ; UN HÉROS QUI ATTAQUE SE SOIGNE
+# Wulfoad et De Marbourg n'ont que des points de défense. Les héros
+# bougent, attaquent et produisent pendant la phase de production ;
+# l'attaque se fait sans riposte et le héros retrouve aussitôt tous ses
+# PF (croix de soin affichée pour l'adversaire jusqu'à la fin du tour).
+# ============================================================
+
+HERO_NO_ATTACK.add("Wulfoad")
+HERO_BONUS["Wulfoad"] = ["N'attaque pas : 2 PF de défense seulement."]
+HERO_BONUS["Sayn"] = ["Attaque en production, sans riposte : se soigne entièrement en attaquant."]
+HERO_BONUS["Campbell"] = ["Attaque en production, sans riposte : se soigne entièrement en attaquant."]
+AGE_REFERENCE["Vagabonds"][1] = [
+    (name, "Héros · 2 PF de défense · 4 MVT · 150 or ou 1 mana") if name == "Wulfoad" else (name, text)
+    for name, text in AGE_REFERENCE["Vagabonds"][1]
+]
+
+_lw_heroheal_previous_set_hero_attack = set_hero_attack
+
+
+def set_hero_attack(g, owner, hero_id, target_id):
+    _lw_heroheal_previous_set_hero_attack(g, owner, hero_id, target_id)
+    hero = next((e for e in g["entities"] if e["id"] == hero_id), None)
+    if hero is None:
+        return
+    healed = float(hero["max_pf"]) - float(hero["pf"])
+    if healed > 0:
+        hero["pf"] = hero["max_pf"]
+        hero["healed_turn"] = g["turn"]
+        hero["healed_amount"] = healed
+        log(g, f"{hero['name']} se soigne en attaquant : +{healed:g} PF.")
+        g["_ui_message"] = (g.get("_ui_message") or "") + f" {hero['name']} se soigne : +{healed:g} PF."
+
+
 if __name__ == "__main__":
     main()

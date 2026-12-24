@@ -534,6 +534,8 @@ function arcText(ctx, text, cx, cy, radius, maxSize) {
 }
 function pieceStatus(p, forBuilding) {
   const turn = args ? args.turn : 0;
+  // Héros soigné en attaquant ce tour : croix de soin visible par tous.
+  if (p.healed_turn === turn && p.healed_amount > 0) return `✚ SOIGNÉ +${pfNumber(p.healed_amount)} PF`;
   if (p.frozen_until_turn && p.frozen_until_turn >= turn) return "❄ GELÉ";
   if (p.attack_order && p.attack_order.turn === turn) return "⚔ A FRAPPÉ";
   if (!forBuilding && p.invisible && !p.planted) return "👻 INVISIBLE";
