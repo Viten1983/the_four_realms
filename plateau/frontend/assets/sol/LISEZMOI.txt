@@ -1,10 +1,13 @@
-Tuiles du sol du plateau 3D
+Sol du plateau 3D
 
-hex_*.jpg : tuiles hexagonales illustrées, une par case (tournées au hasard d'un multiple de 60°)
+plateau3d.jpg : image du sol, fabriquée une fois pour toutes (chargée telle quelle : rapide).
+  Pour la refaire après avoir changé une tuile : python tools/cuire_plateau.py
+
+Tuiles utilisées pour la fabriquer :
   hex_prairie.jpg  : prairie (hex_collines.jpg pour ~1 case de prairie sur 5)
   hex_foret.jpg    : forêt
   hex_montagne.jpg : montagne
   hex_marais.jpg, hex_bosquet.jpg : en réserve
+  prairie.jpg / plage.jpg (facultatifs) : textures « seamless » répétées
 
-prairie.jpg / plage.jpg (facultatifs) : textures « seamless » répétées.
-Sans fichier, le sol généré est utilisé.
+Sans plateau3d.jpg, le jeu fabrique le sol lui-même (plus lent).

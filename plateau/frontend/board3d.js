@@ -1010,18 +1010,16 @@ const GROUND_PHOTOS = {
   sand: "assets/sol/plage.jpg",
 };
 const PHOTO_REPEAT_PX = 420;   // taille d'une tuile sur le sol (une case ≈ 156 px de large)
-let groundPhotosStarted = false;
+let groundPhotosPromise = null;
 function loadGroundPhotos() {
-  if (groundPhotosStarted) return;
-  groundPhotosStarted = true;
-  for (const [kind, path] of Object.entries(GROUND_PHOTOS)) {
+  if (groundPhotosPromise) return groundPhotosPromise;
+  groundPhotosPromise = Promise.all(Object.entries(GROUND_PHOTOS).map(([kind, path]) => new Promise(done => {
     const img = new Image();
     img.onload = () => {
       const tiles = getGroundTiles();
       const c = document.createElement("canvas");
       c.width = c.height = PHOTO_REPEAT_PX;
-      const ctx = c.getContext("2d");
-      ctx.drawImage(img, 0, 0, PHOTO_REPEAT_PX, PHOTO_REPEAT_PX);
+      c.getContext("2d").drawImage(img, 0, 0, PHOTO_REPEAT_PX, PHOTO_REPEAT_PX);
       tiles[kind] = c;
       if (kind === "sand") {
         const w = document.createElement("canvas");
@@ -1031,14 +1029,14 @@ function loadGroundPhotos() {
         wctx.drawImage(c, 0, 0);
         tiles.wet = w;
       }
-      // Sol refait avec la nouvelle tuile.
-      groundSignature = null;
-      if (args) { refreshBoardTexture(args); applyBoardTexture(); }
+      done();
     };
-    img.onerror = () => { /* pas de tuile fournie : matière générée */ };
+    img.onerror = () => done();          // pas de tuile fournie : matière générée
     img.src = path;
-  }
+  })));
+  return groundPhotosPromise;
 }
+
 // Tuiles hexagonales illustrées (une par case) : prairie (parfois des
 // collines pour varier), forêt, montagne. Fichier absent : matière générée.
 const HEX_PHOTOS = {
@@ -1048,19 +1046,16 @@ const HEX_PHOTOS = {
   montagne: "assets/sol/hex_montagne.jpg",
 };
 const hexPhotos = {};
-let hexPhotosStarted = false;
+let hexPhotosPromise = null;
 function loadHexPhotos() {
-  if (hexPhotosStarted) return;
-  hexPhotosStarted = true;
-  for (const [name, path] of Object.entries(HEX_PHOTOS)) {
+  if (hexPhotosPromise) return hexPhotosPromise;
+  hexPhotosPromise = Promise.all(Object.entries(HEX_PHOTOS).map(([name, path]) => new Promise(done => {
     const img = new Image();
-    img.onload = () => {
-      hexPhotos[name] = img;
-      groundSignature = null;
-      if (args) { refreshBoardTexture(args); applyBoardTexture(); }
-    };
+    img.onload = () => { hexPhotos[name] = img; done(); };
+    img.onerror = () => done();
     img.src = path;
-  }
+  })));
+  return hexPhotosPromise;
 }
 function hexPhotosReady() { return Object.keys(hexPhotos).length > 0; }
 function hexPhotoFor(kind, q, r) {
@@ -1201,16 +1196,49 @@ function makeBoardTexture(a) {
   return tex;
 }
 // Sol régénéré seulement si la carte change (pas pour une mine qui s'épuise).
+// Sol précalculé : image fabriquée une fois (tools/cuire_plateau.py) à partir
+// des tuiles. Chargée telle quelle : rapide. Absente : sol fabriqué ici,
+// une seule fois, quand toutes les tuiles sont chargées.
+const BAKED_GROUND = "assets/sol/plateau3d.jpg";
 let groundSignature = null;
-function refreshBoardTexture(a) {
-  loadGroundPhotos();
-  loadHexPhotos();
-  const sig = JSON.stringify([a.cells.length, a.terrain, Object.entries(a.resources).map(([k, v]) => [k, v && v[0]])]);
-  if (sig === groundSignature && boardTexture) return;
-  groundSignature = sig;
-  if (boardTexture) boardTexture.dispose();
-  boardTexture = makeBoardTexture(a);
+let bakedState = null;            // null, "loading", "ok", "failed"
+function useTexture(tex) {
+  if (boardTexture && boardTexture !== tex) boardTexture.dispose();
+  boardTexture = tex;
+  applyBoardTexture();
 }
+function generateGround(a) {
+  const sig = JSON.stringify([a.cells.length, a.terrain, Object.entries(a.resources).map(([k, v]) => [k, v && v[0]])]);
+  if (sig === groundSignature) return;
+  groundSignature = sig;
+  Promise.all([loadHexPhotos(), loadGroundPhotos()]).then(() => {
+    if (groundSignature === sig && args) useTexture(makeBoardTexture(args));
+  });
+}
+function refreshBoardTexture(a) {
+  if (bakedState === "ok") return;
+  if (bakedState === "failed") { generateGround(a); return; }
+  if (bakedState === "loading") return;
+  bakedState = "loading";
+  new THREE.TextureLoader().load(BAKED_GROUND, tex => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 1;
+    tex.userData.cached = true;
+    bakedState = "ok";
+    useTexture(tex);
+  }, undefined, () => {
+    bakedState = "failed";
+    if (args) generateGround(args);
+  });
+}
+// Fabrication de l'image précalculée (appelée par tools/cuire_plateau.py).
+window.lwBakeGround = async () => {
+  await Promise.all([loadHexPhotos(), loadGroundPhotos()]);
+  const tex = makeBoardTexture(args);
+  const url = tex.image.toDataURL("image/jpeg", 0.92);
+  tex.dispose();
+  return url;
+};
 function applyBoardTexture() {
   if (!boardTexture) return;
   invalidate();
