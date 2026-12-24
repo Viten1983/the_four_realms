@@ -937,7 +937,7 @@ function buildScene() {
 // sous-bois, roche, terre aurifère, sol volcanique), et la grille des cases.
 // Même repère que l'ancienne image (BG) : les UV des cases ne changent pas.
 // ------------------------------------------------------------
-const GROUND = { scale: 0.75 };   // 3072 × 2304 pixels pour tout le plateau
+const GROUND = { scale: 1.0 };    // 4096 × 3072 pixels pour tout le plateau
 const TILE = 256;
 let noiseTile = null;
 function tileNoise() {
@@ -1039,6 +1039,39 @@ function loadGroundPhotos() {
     img.src = path;
   }
 }
+// Tuiles hexagonales illustrées (une par case) : prairie (parfois des
+// collines pour varier), forêt, montagne. Fichier absent : matière générée.
+const HEX_PHOTOS = {
+  prairie: "assets/sol/hex_prairie.jpg",
+  collines: "assets/sol/hex_collines.jpg",
+  foret: "assets/sol/hex_foret.jpg",
+  montagne: "assets/sol/hex_montagne.jpg",
+};
+const hexPhotos = {};
+let hexPhotosStarted = false;
+function loadHexPhotos() {
+  if (hexPhotosStarted) return;
+  hexPhotosStarted = true;
+  for (const [name, path] of Object.entries(HEX_PHOTOS)) {
+    const img = new Image();
+    img.onload = () => {
+      hexPhotos[name] = img;
+      groundSignature = null;
+      if (args) { refreshBoardTexture(args); applyBoardTexture(); }
+    };
+    img.src = path;
+  }
+}
+function hexPhotosReady() { return Object.keys(hexPhotos).length > 0; }
+function hexPhotoFor(kind, q, r) {
+  if (kind === "plain") {
+    if (hexPhotos.collines && rand(q, r, 91) < 0.22) return hexPhotos.collines;
+    return hexPhotos.prairie || null;
+  }
+  if (kind === "forest") return hexPhotos.foret || null;
+  if (kind === "mountain") return hexPhotos.montagne || null;
+  return null;
+}
 const LAND = new Set(["plain", "forest", "mountain", "gold", "mana"]);
 
 function makeBoardTexture(a) {
@@ -1067,12 +1100,30 @@ function makeBoardTexture(a) {
   a.cells.forEach(([q, r], i) => {
     const kind = kinds[i];
     if (!LAND.has(kind)) return;
-    tctx.fillStyle = tctx.createPattern(tiles[kind], "repeat");
-    hexPath(tctx, q, r, R * 1.02); tctx.fill();
+    const photo = hexPhotoFor(kind, q, r);
+    hexPath(tctx, q, r, R * 1.02);
+    if (photo) {
+      // Tuile hexagonale illustrée : une par case, tournée d'un multiple de
+      // 60° (même forme) pour que les cases voisines ne se ressemblent pas.
+      const c = cellXZ(q, r);
+      const [cx, cy] = px(c.x, c.z);
+      tctx.save();
+      tctx.clip();
+      tctx.translate(cx, cy);
+      tctx.rotate(Math.floor(rand(q, r, 90) * 6) * Math.PI / 3);
+      // Un peu plus grande que la case : le liseré de la tuile reste dehors.
+      const w = 2 * R * 1.1, h = SQRT3 * R * 1.1;
+      tctx.drawImage(photo, -w / 2, -h / 2, w, h);
+      tctx.restore();
+    } else {
+      tctx.fillStyle = tctx.createPattern(tiles[kind], "repeat");
+      tctx.fill();
+    }
   });
-  // Transitions douces entre terrains voisins.
+  // Transitions douces entre terrains voisins (légères avec les tuiles
+  // illustrées, pour garder leurs détails).
   const softC = make(), sctx = softC.getContext("2d");
-  sctx.filter = `blur(${Math.round(R * 0.08)}px)`;
+  sctx.filter = `blur(${Math.max(1, Math.round(R * (hexPhotosReady() ? 0.025 : 0.08)))}px)`;
   sctx.drawImage(terrainC, 0, 0);
 
   // 2. Masque des terres, flouté : donne la distance à la côte.
@@ -1153,6 +1204,7 @@ function makeBoardTexture(a) {
 let groundSignature = null;
 function refreshBoardTexture(a) {
   loadGroundPhotos();
+  loadHexPhotos();
   const sig = JSON.stringify([a.cells.length, a.terrain, Object.entries(a.resources).map(([k, v]) => [k, v && v[0]])]);
   if (sig === groundSignature && boardTexture) return;
   groundSignature = sig;

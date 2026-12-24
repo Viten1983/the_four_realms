@@ -1,6 +1,10 @@
-Tuiles du sol du plateau 3D (images "seamless", répétées sur tout le plateau)
+Tuiles du sol du plateau 3D
 
-prairie.jpg : herbe des cases de prairie
-plage.jpg   : sable des plages (le sable mouillé en est tiré)
+hex_*.jpg : tuiles hexagonales illustrées, une par case (tournées au hasard d'un multiple de 60°)
+  hex_prairie.jpg  : prairie (hex_collines.jpg pour ~1 case de prairie sur 5)
+  hex_foret.jpg    : forêt
+  hex_montagne.jpg : montagne
+  hex_marais.jpg, hex_bosquet.jpg : en réserve
 
-Format conseillé : carré, 1024 x 1024, JPG. Sans fichier, le sol généré est utilisé.
+prairie.jpg / plage.jpg (facultatifs) : textures « seamless » répétées.
+Sans fichier, le sol généré est utilisé.
