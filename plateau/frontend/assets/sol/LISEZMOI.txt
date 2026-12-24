@@ -1,0 +1,6 @@
+Tuiles du sol du plateau 3D (images "seamless", répétées sur tout le plateau)
+
+prairie.jpg : herbe des cases de prairie
+plage.jpg   : sable des plages (le sable mouillé en est tiré)
+
+Format conseillé : carré, 1024 x 1024, JPG. Sans fichier, le sol généré est utilisé.

@@ -1001,6 +1001,44 @@ function getGroundTiles() {
   };
   return groundTiles;
 }
+
+// Tuiles photo fournies (images « seamless », répétées sur tout le plateau) :
+// elles remplacent la matière générée du terrain correspondant. Fichier absent :
+// la matière générée reste. Le sable mouillé est tiré de la tuile de plage.
+const GROUND_PHOTOS = {
+  plain: "assets/sol/prairie.jpg",
+  sand: "assets/sol/plage.jpg",
+};
+const PHOTO_REPEAT_PX = 420;   // taille d'une tuile sur le sol (une case ≈ 156 px de large)
+let groundPhotosStarted = false;
+function loadGroundPhotos() {
+  if (groundPhotosStarted) return;
+  groundPhotosStarted = true;
+  for (const [kind, path] of Object.entries(GROUND_PHOTOS)) {
+    const img = new Image();
+    img.onload = () => {
+      const tiles = getGroundTiles();
+      const c = document.createElement("canvas");
+      c.width = c.height = PHOTO_REPEAT_PX;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, PHOTO_REPEAT_PX, PHOTO_REPEAT_PX);
+      tiles[kind] = c;
+      if (kind === "sand") {
+        const w = document.createElement("canvas");
+        w.width = w.height = PHOTO_REPEAT_PX;
+        const wctx = w.getContext("2d");
+        wctx.filter = "brightness(0.8) saturate(1.1)";
+        wctx.drawImage(c, 0, 0);
+        tiles.wet = w;
+      }
+      // Sol refait avec la nouvelle tuile.
+      groundSignature = null;
+      if (args) { refreshBoardTexture(args); applyBoardTexture(); }
+    };
+    img.onerror = () => { /* pas de tuile fournie : matière générée */ };
+    img.src = path;
+  }
+}
 const LAND = new Set(["plain", "forest", "mountain", "gold", "mana"]);
 
 function makeBoardTexture(a) {
@@ -1114,6 +1152,7 @@ function makeBoardTexture(a) {
 // Sol régénéré seulement si la carte change (pas pour une mine qui s'épuise).
 let groundSignature = null;
 function refreshBoardTexture(a) {
+  loadGroundPhotos();
   const sig = JSON.stringify([a.cells.length, a.terrain, Object.entries(a.resources).map(([k, v]) => [k, v && v[0]])]);
   if (sig === groundSignature && boardTexture) return;
   groundSignature = sig;
