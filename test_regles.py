@@ -149,6 +149,29 @@ class CatapultTests(RulesTest):
         self.assertEqual(self.fire(True), (6.0, 8.0))
 
 
+class TieShotTests(RulesTest):
+    def shoot(self, shooter_pf, target_pf):
+        g = self.start((app.DEFERLANTS, app.EXILES))
+        elf = app.add_unit(g, 0, "Elfe", CENTRE)
+        foe = app.add_unit(g, 1, "Elfe", cell(CENTRE, 3))
+        elf["pf"], foe["pf"] = float(shooter_pf), float(target_pf)
+        self.play(app.ranged_attack, elf["id"], foe["id"])
+        return self.unit(elf["id"]), self.unit(foe["id"])
+
+    def test_equal_pf_shooter_keeps_half_a_point(self):
+        elf, foe = self.shoot(3, 3)
+        self.assertIsNone(foe)
+        self.assertEqual(elf["pf"], 0.5)
+
+    def test_unequal_pf_unchanged(self):
+        elf, foe = self.shoot(3, 2)
+        self.assertIsNone(foe)
+        self.assertEqual(elf["pf"], 1.0)
+        elf, foe = self.shoot(2, 3)
+        self.assertIsNone(elf)
+        self.assertEqual(foe["pf"], 1.0)
+
+
 class PfColourTests(RulesTest):
     def test_each_side_gets_its_own_colour(self):
         g = self.start((app.DEFERLANTS, app.EXILES))

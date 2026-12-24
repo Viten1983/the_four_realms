@@ -669,6 +669,7 @@ Prototype âge I : Déferlants contre Exilés.
 - Un groupe constitué uniquement d'unités à 0,5 PF ne peut pas attaquer.
 - Les pertes des attaquants suivent leur ordre de sélection.
 - Égalité attaque/défense : avantage de 0,5 PF aux attaquants.
+- Tir entre deux unités à portée de même PF : le tireur garde 0,5 PF après la riposte (3 PF contre 3 PF : il lui reste 0,5 PF).
 - Une base riposte toujours à un tir.
 - Unité détruite : PF initiaux en points de victoire.
 - Base détruite : 6 PV ; bâtiment détruit : aucun PV.
@@ -24282,6 +24283,24 @@ def set_hero_attack(g, owner, hero_id, target_id):
         log(g, f"{hero['name']} se soigne en attaquant : +{healed:g} PF.")
         g["_ui_message"] = (g.get("_ui_message") or "") + f" {hero['name']} se soigne : +{healed:g} PF."
 
+
+
+# ============================================================
+# TIR À ÉGALITÉ DE PF : LE TIREUR GARDE 0,5 PF
+# Quand deux unités à portée s'attaquent avec les mêmes PF, l'attaquant
+# bénéficie toujours du bonus de 0,5 PF : la riposte lui laisse 0,5 PF
+# (un tireur de 3 PF contre une cible de 3 PF termine à 0,5 PF).
+# ============================================================
+
+_lw_tieshot_previous_ranged_riposte = ranged_riposte
+
+
+def ranged_riposte(g, attacker, target):
+    riposte = float(_lw_tieshot_previous_ranged_riposte(g, attacker, target))
+    pf = float(attacker["pf"])
+    if riposte > 0 and pf > 0.5 and pf == float(target["pf"]) and riposte >= pf:
+        return pf - 0.5
+    return riposte
 
 if __name__ == "__main__":
     main()
