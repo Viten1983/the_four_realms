@@ -1941,6 +1941,13 @@ const FACE_BOTTOM = -3 * Math.PI / 4;   // nord-ouest
 function facing(p, spec) {
   return (p.owner === 0 ? FACE_TOP : FACE_BOTTOM) + ((spec && spec.yaw) || 0);
 }
+// Bâtiments et bases : plein sud pour le joueur du haut, plein nord pour
+// celui du bas.
+const BUILDING_FACE_TOP = 0;            // +Z : sud
+const BUILDING_FACE_BOTTOM = Math.PI;   // nord
+function buildingFacing(p, spec) {
+  return (p.owner === 0 ? BUILDING_FACE_TOP : BUILDING_FACE_BOTTOM) + ((spec && spec.yaw) || 0);
+}
 function makeToken(p, selected) {
   const colors = factionColors(p);
   const ring = selected ? "#facc15" : (p.dimmed ? "#9ca3af" : colors.fill);
@@ -1968,7 +1975,7 @@ function makeToken(p, selected) {
       const fig = figurine(model, p);
       fig.scale.setScalar(k);
       fig.position.y = 0.06;
-      fig.rotation.y = facing(p, spec);
+      fig.rotation.y = p.hero ? facing(p, spec) : buildingFacing(p, spec);
       group.add(fig);
       const floor = modelFloor(spec, k);
       if (floor) {
