@@ -11179,8 +11179,11 @@ def hero_recruit(g, owner, hero_id, name, positions):
     unit["producer_id"] = hero_id
     sync_unit_upgrades(g, unit)
     g["players"][owner]["units_built"][name] = count + 1
+    # Compteur du tour lu AVANT de noter le tour : sinon celui d'un tour
+    # précédent s'additionnait et bloquait la 2e unité dès le tour suivant.
+    used = hero_slots_used(g, hero)
     hero["prod_turn"] = g["turn"]
-    hero["prod_used"] = hero_slots_used(g, hero) + needed
+    hero["prod_used"] = used + needed
     log(g, f"{hero['name']} produit {name} en {coord(positions[0])}.")
 
 

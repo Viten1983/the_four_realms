@@ -210,6 +210,29 @@ class HeroProductionTests(unittest.TestCase):
         here = tuple(self.hero["pos"])
         return next(p for p in sorted(app.CELLS) if app.distance(here, p) == 2 and app.free_recruit_cell(self.g, p))
 
+    def recruit_all(self, names):
+        # Nouveau tour : on dégage les cases autour du héros.
+        self.g["entities"] = [e for e in self.g["entities"] if e["kind"] != "unit" or e["owner"] != 0]
+        for name in names:
+            slot = app.recruitment_slots(self.g, self.hero, 1)[0]
+            app.recruit(self.g, 0, self.hero["id"], name, [slot])
+
+    def test_close_communication_allows_two_units_every_turn(self):
+        self.g["players"][0]["upgrades"].append("Étroite communication I")
+        for turn, names in ((1, ["Errant", "Errant"]), (2, ["Ravageur", "Errant"]), (3, ["Ravageur", "Ravageur"])):
+            self.g["turn"] = turn
+            self.recruit_all(names)
+            self.assertEqual(app.hero_slots_used(self.g, self.hero), 2)
+            self.assertFalse(app.hero_can_produce(self.g, self.hero, "Errant"))
+
+    def test_close_communication_ii_allows_four_units_every_turn(self):
+        self.g["players"][0]["upgrades"] += ["Étroite communication I", "Étroite communication II"]
+        for turn in (1, 2):
+            self.g["turn"] = turn
+            self.recruit_all(["Errant", "Ravageur", "Errant", "Ravageur"])
+            self.assertEqual(app.hero_slots_used(self.g, self.hero), 4)
+            self.assertFalse(app.hero_can_produce(self.g, self.hero, "Errant"))
+
     def test_hero_produces_only_next_to_itself(self):
         slots = app.recruitment_slots(self.g, self.hero, 1)
         self.assertTrue(slots)
