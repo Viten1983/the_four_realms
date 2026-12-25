@@ -212,6 +212,30 @@ class AiAgeCalendarTests(unittest.TestCase):
         self.assertNotIn("debutant", app.AI_AGE_CALENDAR_LEVELS)
 
 
+class AiStrategyTests(unittest.TestCase):
+    def test_player_types(self):
+        self.assertEqual(app.ai_player_type({}), "inconnu")
+        self.assertEqual(app.ai_player_type({"parties": 2, "contact": 3}), "rusher")
+        self.assertEqual(app.ai_player_type({"parties": 2, "contact": 5, "expansion": 2.5, "armee_t3": 1}), "bâtisseur")
+        self.assertEqual(app.ai_player_type({"parties": 2, "contact": 7, "expansion": 0}), "tortue")
+        self.assertEqual(app.ai_player_type({"parties": 2, "contact": 4.5, "expansion": 1}), "équilibré")
+
+    def test_strategy_answers_the_player_type(self):
+        self.assertEqual(app.ai_strategy_order(app.DERNIERS_NES, "rusher")[0], "économie")
+        self.assertEqual(app.ai_strategy_order(app.DERNIERS_NES, "bâtisseur")[0], "rush")
+        self.assertEqual(app.ai_strategy_order(app.DEFERLANTS, "inconnu")[0], "rush")
+        self.assertEqual(sorted(app.ai_strategy_order(app.EXILES, "tortue")), sorted(app.AI_STRATEGIES))
+
+    def test_greedy_opponent_gets_rushed(self):
+        app.st.session_state.clear()
+        g = app.new_bundle(0, 0, 0, "bases", (app.DERNIERS_NES, app.EXILES))["game"]
+        g["turn"] = 3
+        app.add_unit(g, 0, "Guerrier", CENTRE)
+        for coord in ("K2", "N3", "R4"):
+            app.add_entity(g, 1, "Habitations", "base", app.pos_from_coord(coord), 2.0)
+        self.assertEqual(app.ai_strategy(g, 0), "rush")
+
+
 class PfColourTests(RulesTest):
     def test_each_side_gets_its_own_colour(self):
         g = self.start((app.DEFERLANTS, app.EXILES))

@@ -281,14 +281,45 @@ def recrues(partie, siege):
     return total
 
 
+def premier_combat(partie, siege_joueur):
+    """Tour de la première attaque du joueur, sur n'importe quelle pièce de l'IA."""
+    for coup in partie["coups"]:
+        if coup.get("owner") == siege_joueur and coup.get("kind") in ATTAQUES and any(
+            h.get("owner") not in (None, siege_joueur) for h in coup.get("hits") or []
+        ):
+            return coup.get("round")
+    return None
+
+
+def debut_de_partie(partie, siege_joueur):
+    """(bases fondées en début de partie, unités militaires au tour 3) du joueur,
+    lus dans les positions enregistrées ; (None, None) si elles manquent."""
+    def compte(position, genre):
+        return sum(
+            1 for p in position.get("pieces") or []
+            if p.get("owner") == siege_joueur and p.get("kind") == genre and not p.get("hero")
+            and (genre != "unit" or p.get("name") != "Ouvrier")
+        )
+    positions = sorted(partie["positions"], key=lambda p: p["tour"])
+    if not positions:
+        return None, None
+    depart = compte(positions[0], "base")
+    debut = [p for p in positions if p["tour"] <= 4]
+    fondees = max((compte(p, "base") for p in debut), default=depart) - depart
+    tour3 = next((p for p in positions if p["tour"] >= 3), positions[-1])
+    return max(0, fondees), compte(tour3, "unit")
+
+
 def lecons(parties, valeur):
     """Résumé des parties contre un joueur (voir parties_contre).
 
     - plans    : {plan de l'IA: [victoires, défaites]} ;
     - unites   : {unité de l'IA: coefficient de production, entre 0,75 et 1,3} ;
     - joueur   : {unité du joueur: part de ses recrues} ;
-    - assaut   : tour moyen de sa première attaque sur une base, ou None."""
+    - assaut   : tour moyen de sa première attaque sur une base, ou None ;
+    - contact, expansion, armee_t3 : style du joueur (voir plus bas)."""
     plans, cumuls, armee, assauts = {}, {}, {}, []
+    contacts, fondations, armees_t3 = [], [], []
     for partie in parties:
         siege = partie["infos"]["siege_ia"]
         gagne = partie["fin"]["gagnant"] == siege
@@ -306,6 +337,12 @@ def lecons(parties, valeur):
         tour = premiere_attaque(partie, 1 - siege)
         if tour is not None:
             assauts.append(tour)
+        # Sans combat de toute la partie : le joueur n'a jamais attaqué.
+        contacts.append(premier_combat(partie, 1 - siege) or (partie["fin"] or {}).get("tours", 10) + 1)
+        fondees, militaires = debut_de_partie(partie, 1 - siege)
+        if fondees is not None:
+            fondations.append(fondees)
+            armees_t3.append(militaires)
     unites = {}
     for nom, (inflige, perdu) in cumuls.items():
         if inflige + perdu < 600:
@@ -320,6 +357,11 @@ def lecons(parties, valeur):
         "unites": unites,
         "joueur": {n: c / total for n, c in armee.items()} if total else {},
         "assaut": sum(assauts) / len(assauts) if assauts else None,
+        # Style du joueur : premier combat (tour moyen), bases fondées en
+        # début de partie et unités militaires au tour 3 (moyennes).
+        "contact": sum(contacts) / len(contacts) if contacts else None,
+        "expansion": sum(fondations) / len(fondations) if fondations else None,
+        "armee_t3": sum(armees_t3) / len(armees_t3) if armees_t3 else None,
     }
 
 

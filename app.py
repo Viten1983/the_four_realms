@@ -22938,6 +22938,9 @@ def render_ai_experience(bundle):
         won = sum(score[0] for score in memory["plans"].values())
         st.markdown(f"**{count} partie(s) étudiée(s)** · l'IA en a gagné {won}")
         lines = []
+        if memory.get("type_joueur"):
+            kind = memory["type_joueur"]
+            lines.append(f"Ton style d'après tes parties : {kind} ({AI_PLAYER_TYPES.get(kind, '')}).")
         if memory.get("plan"):
             lines.append(f"Stratégie choisie pour cette partie : {memory['plan']}.")
         better = sorted((n for n, c in memory["unites"].items() if c >= 1.08), key=lambda n: -memory["unites"][n])
@@ -24521,7 +24524,7 @@ def ai_spend_everything(g, me, level):
                 else:
                     g = ai_try_colony(g, me, floors)
             if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
-                g = ai_buy_upgrades(g, me, P, floors, 0)
+                g = ai_buy_upgrades(g, me, P, floors, 1)
             if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
                 break
     except AI_ERRORS:
@@ -24545,6 +24548,236 @@ def ai_production(draft, me, level):
         return g
     finally:
         _AI_PLAN_LEVEL.pop(me, None)
+
+
+# ============================================================
+# IA : STRATÉGIES ADAPTÉES À L'ADVERSAIRE (Expert, Destructeur sanguinaire)
+# Trois manières de jouer :
+#   économie  : 3 bases sur l'or très vite, puis une base sur le mana ;
+#               l'IA tient ses positions, puis attaque en masse quand son
+#               armée domine (ou au tour 7) ;
+#   rush      : pression tactique dès le début, unités rapides et bon
+#               marché, colonies et ouvriers adverses visés ;
+#   équilibre : entre les deux.
+# Le choix dépend du type de joueur, lu dans ses parties précédentes
+# (journal) : un rusher (premier combat au tour 3 ou avant) trouve une IA
+# qui tient puis le dépasse ; un bâtisseur (2 bases ou plus fondées tôt,
+# peu d'unités) se fait punir par un rush ; une tortue (premier combat au
+# tour 6 ou après) se fait dépasser par l'économie. Les résultats passés
+# de chaque stratégie contre ce joueur comptent aussi. En cours de partie,
+# l'IA change d'avis : adversaire gourmand -> rush ; rush raté -> économie.
+# Les changements d'âge suivent le calendrier (âge II au tour 4, âge III
+# au tour 7 au plus tard), quelle que soit la stratégie.
+# ============================================================
+
+AI_STRATEGIES = ("économie", "rush", "équilibre")
+AI_DEFAULT_STRATEGY = {
+    DEFERLANTS: "rush", EXILES: "économie", DERNIERS_NES: "économie", VAGABONDS: "rush",
+}
+AI_PLAYER_TYPES = {
+    "rusher": "attaque très tôt",
+    "bâtisseur": "s'étend vite avec peu d'unités",
+    "tortue": "attend longtemps avant de combattre",
+    "équilibré": "ni très rapide, ni très lent",
+    "inconnu": "pas encore de partie terminée contre lui",
+}
+# Bases à fonder, par tour, avant les autres dépenses (hors Vagabonds).
+AI_STRATEGY_EXPANSION = {
+    "économie": {1: 2, 2: 1, 3: 1},
+    "rush": {2: 1},
+    "équilibre": {1: 1, 3: 1},
+}
+AI_STRATEGY_POSTURE = {
+    # (avance, défense, prudence, coefficient de la valeur des bases) et prime d'attaque
+    "tenir": ({"advance": 0.35, "defend": 2.0, "danger": 1.4}, -150.0),
+    "assaut": ({"advance": 1.5, "danger": 0.8, "base_bonus": 1.2}, 200.0),
+    "rush": ({"advance": 1.8, "danger": 0.6, "base_bonus": 1.3}, 250.0),
+    "équilibre": ({}, 0.0),
+}
+
+
+def ai_player_type(memory):
+    """Type du joueur d'après ses parties terminées contre l'IA."""
+    if not memory or not memory.get("parties"):
+        return "inconnu"
+    contact, expansion, army = memory.get("contact"), memory.get("expansion"), memory.get("armee_t3")
+    if contact is not None and contact <= 3:
+        return "rusher"
+    if expansion is not None and expansion >= 2 and (army is None or army <= 3):
+        return "bâtisseur"
+    if contact is not None and contact >= 6:
+        return "tortue"
+    return "équilibré"
+
+
+def ai_strategy_order(fid, kind):
+    """Stratégies de la plus adaptée à la moins adaptée à ce type de joueur."""
+    first = {
+        "rusher": "économie",    # tenir son rush, s'enrichir, contre-attaquer
+        "bâtisseur": "rush",     # punir une expansion sans défense
+        "tortue": "économie",    # le dépasser avant qu'il sorte
+    }.get(kind, AI_DEFAULT_STRATEGY.get(fid, "équilibre"))
+    return [first] + [name for name in ("équilibre", "économie", "rush") if name != first]
+
+
+_lw_strat_previous_ai_learn = ai_learn
+
+
+def ai_learn(bundle):
+    memory = _lw_strat_previous_ai_learn(bundle)
+    config = ai_config(bundle)
+    if not memory or config is None:
+        return memory
+    g, me = bundle["game"], config["seat"]
+    kind = ai_player_type(memory)
+    memory["type_joueur"] = kind
+    memory["plan"] = journal_parties.choisir_plan(
+        ai_strategy_order(faction_id(g, me), kind), memory.get("plans") or {}, bundle.get("game_id"),
+    )
+    return memory
+
+
+def ai_army_value(g, owner, viewer):
+    return sum(
+        ai_unit_value(e) for e in g["entities"]
+        if e["owner"] == owner and e["kind"] == "unit" and e["name"] != WORKER
+        and (owner == viewer or visible_to_player(g, e, viewer))
+    )
+
+
+def ai_land_bases(g, owner):
+    return sum(1 for e in g["entities"] if e["owner"] == owner and e["kind"] == "base" and not is_hero(e))
+
+
+def ai_strategy(g, me):
+    """Stratégie du tour : celle de la partie, corrigée par ce que fait l'adversaire."""
+    plan = ai_memoire(me).get("plan")
+    base = plan if plan in AI_STRATEGIES else AI_DEFAULT_STRATEGY.get(faction_id(g, me), "équilibre")
+    if g["turn"] < 2:
+        return base
+    mine, theirs = ai_army_value(g, me, me), ai_army_value(g, 1 - me, me)
+    if (
+        base != "rush" and g["turn"] <= 6 and not is_vagabond(g, 1 - me)
+        and ai_land_bases(g, 1 - me) >= ai_land_bases(g, me) + 2 and theirs <= 0.5 * mine
+    ):
+        return "rush"  # adversaire gourmand et sans armée : on le punit
+    if base == "rush" and (g["turn"] >= 7 or theirs > 1.5 * mine + 300):
+        return "économie"  # rush terminé ou raté : on se développe
+    return base
+
+
+def ai_strategy_phase(g, me):
+    """Posture du tour : tenir / assaut (économie), rush, équilibre."""
+    strategy = ai_strategy(g, me)
+    if strategy != "économie":
+        return strategy
+    mine, theirs = ai_army_value(g, me, me), ai_army_value(g, 1 - me, me)
+    ready = g["turn"] >= 7 or (g["turn"] >= 4 and mine >= 1.3 * theirs + 400)
+    return "assaut" if ready else "tenir"
+
+
+AI_THREAT_RADIUS = 5
+
+
+def ai_threat_value(g, me):
+    """Valeur des unités ennemies visibles à 5 cases ou moins d'une de ses bases."""
+    bases = [tuple(e["pos"]) for e in g["entities"] if e["owner"] == me and e["kind"] == "base"]
+    return sum(
+        ai_unit_value(e) for e in ai_enemy_pieces(g, me)
+        if e["kind"] == "unit" and e["name"] != WORKER
+        and any(distance(tuple(e["pos"]), b) <= AI_THREAT_RADIUS for b in bases)
+    )
+
+
+def ai_defenders(g, me):
+    """Recrute de quoi tenir face aux ennemis proches (sans toucher à la
+    réserve de l'âge)."""
+    P = ai_params(_AI_PLAN_LEVEL.get(me) or "expert")
+    reserve = g.get("_ai_age_reserve") or (0, 0)
+    for _ in range(4):
+        if ai_army_value(g, me, me) >= ai_threat_value(g, me):
+            break
+        floors = (min(ai_gold(g, me), reserve[0]), min(ai_mana(g, me), reserve[1]))
+        new = ai_step_recruit(g, me, P, floors, ai_mana(g, me) > floors[1])
+        if new is g or (ai_gold(new, me), len(new["entities"])) == (ai_gold(g, me), len(g["entities"])):
+            break
+        g = new
+    return g
+
+
+_lw_strat_previous_ai_posture = ai_posture
+
+
+def ai_posture(g, me, P):
+    if ai_plan(g, me) is None:
+        return _lw_strat_previous_ai_posture(g, me, P)
+    # La stratégie remplace la posture des livres (trop passive : certains
+    # restaient terrés jusqu'au tour 7).
+    factors, drive = AI_STRATEGY_POSTURE[ai_strategy_phase(g, me)]
+    P = dict(P, **{name: P[name] * factor for name, factor in factors.items()})
+    P["attack_drive"] = max(0.0, P.get("attack_drive", 0.0) + drive)
+    return P
+
+
+_lw_strat_previous_ai_expansion = ai_expansion
+
+
+def ai_expansion(g, me):
+    """Bases fondées avant les autres dépenses, selon la stratégie, sans
+    entamer l'or gardé pour l'âge."""
+    if ai_plan(g, me) is None:
+        return _lw_strat_previous_ai_expansion(g, me)
+    count = AI_STRATEGY_EXPANSION[ai_strategy(g, me)].get(g["turn"], 0)
+    if count and ai_threat_value(g, me) > ai_army_value(g, me, me) + 200:
+        # Ennemis près des bases : une seule colonie, l'or va d'abord aux défenseurs.
+        count = 1
+        g = ai_defenders(g, me)
+    reserve = g.get("_ai_age_reserve") or (0, 0)
+    for _ in range(count):
+        floors = (min(ai_gold(g, me), reserve[0]), min(ai_mana(g, me), reserve[1]))
+        new = ai_dn_colony(g, me, floors) if faction_id(g, me) == DERNIERS_NES else ai_try_colony(g, me, floors)
+        if new is g:
+            break
+        g = new
+    return g
+
+
+_lw_strat_previous_ai_plan_age_turn = ai_plan_age_turn
+
+
+def ai_plan_age_turn(g, me, plan, age):
+    turn = _lw_strat_previous_ai_plan_age_turn(g, me, plan, age)
+    # Jamais après la veille de l'échéance du calendrier des âges.
+    deadline = AI_AGE_DEADLINES.get(age)
+    if deadline is None:
+        return turn
+    return min(turn if turn is not None else 99, deadline - 1)
+
+
+_lw_strat_previous_ai_upgrade_value = ai_upgrade_value
+
+
+def ai_upgrade_value(g, me, name):
+    value = _lw_strat_previous_ai_upgrade_value(g, me, name)
+    if (
+        ai_plan(g, me) is not None and not is_vagabond(g, me)
+        and g["players"][me]["age"] == 1 and value < AI_DECISIVE
+    ):
+        return 0  # âge I : l'or va aux bases et à l'âge II, pas aux améliorations
+    return value
+
+
+_lw_strat_previous_ai_plan_unit_weight = ai_plan_unit_weight
+
+
+def ai_plan_unit_weight(g, me, plan, name):
+    weight = _lw_strat_previous_ai_plan_unit_weight(g, me, plan, name)
+    if ai_strategy(g, me) == "rush":
+        data = UNITS.get(name, {})
+        # Rush : des unités rapides et bon marché, tout de suite.
+        if data.get("move", 0) >= 4 or data.get("cost", 999) / max(1, data.get("batch", 1)) <= 150:
+            weight *= 1.6
+    return weight
 
 if __name__ == "__main__":
     main()
