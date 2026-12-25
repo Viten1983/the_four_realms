@@ -24305,5 +24305,246 @@ def ranged_riposte(g, attacker, target):
         return pf - 0.5
     return riposte
 
+
+# ============================================================
+# IA : CALENDRIER DES ÂGES
+# Âge II au tour 4 et âge III au tour 7 au plus tard (Intermédiaire,
+# Expert, Destructeur sanguinaire). Avant toute dépense : le bâtiment
+# requis pour l'âge suivant est lancé (accéléré si le temps presse),
+# l'âge est payé dès la veille de l'échéance, et l'or nécessaire pour le
+# payer au tour suivant reste en caisse (même avec une armée « en
+# retard », qui faisait tout partir en unités).
+# ============================================================
+
+AI_AGE_DEADLINES = {2: 4, 3: 7}
+AI_AGE_CALENDAR_LEVELS = {"intermediaire", "expert", "sanguinaire"}
+
+
+def ai_age_prerequisite_present(g, me, need):
+    return not need or any(e["owner"] == me and e["name"] == need for e in g["entities"])
+
+
+def ai_age_reserve(g, me):
+    """(or, mana) à garder pour payer l'âge suivant au prochain tour, ou None."""
+    age = g["players"][me]["age"]
+    if age >= 3 or g["turn"] < AI_AGE_DEADLINES[age + 1] - 2:
+        return None
+    need = AGE_PREREQUISITES.get((faction_id(g, me), age + 1))
+    if not ai_age_prerequisite_present(g, me, need):
+        return None
+    gold, mana = ai_next_age_cost(g, me)
+    income_gold, income_mana = ai_expected_income(g, me)
+    return max(0, gold - income_gold), max(0, mana - income_mana)
+
+
+def ai_age_calendar(g, me, level):
+    """Prérequis d'âge lancé tout de suite, puis l'âge payé s'il est temps."""
+    global AI_BUILDS_PER_TURN
+    P = ai_params(level)
+    for _ in range(2):  # âge II atteint : on enchaîne sur le bâtiment de l'âge III
+        age = g["players"][me]["age"]
+        if age >= 3:
+            break
+        deadline = AI_AGE_DEADLINES[age + 1]
+        need = AGE_PREREQUISITES.get((faction_id(g, me), age + 1))
+        if not ai_age_prerequisite_present(g, me, need) and building_is_available(g, me, need):
+            saved = AI_BUILDS_PER_TURN
+            AI_BUILDS_PER_TURN = 99
+            try:
+                new = None
+                if g["turn"] >= deadline - 2:
+                    new = ai_try_build(g, me, need, P, (0, 0), accelerated=True)
+                if new is None:
+                    new = ai_try_build(g, me, need, P, (0, 0))
+            finally:
+                AI_BUILDS_PER_TURN = saved
+            if new is not None:
+                g = new
+        if g["turn"] < deadline - 1:
+            break
+        g = ai_try_age(g, me)
+        if g["players"][me]["age"] == age:
+            break
+    # L'âge III coûte du mana : sans base près du mana, une colonie y va dès
+    # le tour 2 (sinon l'âge III n'arrive jamais), sans entamer l'or gardé
+    # pour l'âge. Mana trop loin (4 cases au plus d'une base) : une colonie
+    # relais se rapproche d'abord.
+    if (
+        g["turn"] >= 2 and g["players"][me]["age"] < 3
+        and faction_id(g, me) not in (DERNIERS_NES, VAGABONDS)
+        and ai_mana(g, me) < AGE_COSTS[3]["mana"] and not ai_has_mana_base(g, me)
+    ):
+        reserve = ai_age_reserve(g, me) or (0, 0)
+        floors = (min(ai_gold(g, me), reserve[0]), min(ai_mana(g, me), reserve[1]))
+        new = ai_try_colony(g, me, floors, mana_only=True)
+        g = new if new is not g else ai_colony_toward_mana(g, me, floors)
+    return g
+
+
+def ai_colony_toward_mana(g, me, floors):
+    """Colonie relais : la case la plus proche d'une case de mana libre."""
+    bases = [tuple(e["pos"]) for e in g["entities"] if e["owner"] == me and e["kind"] == "base"]
+    mana = [
+        p for p in CELLS
+        if g["resources"].get(key(p), ("", 0))[0] == "mana" and at(g, p) is None
+    ]
+    if not bases or not mana or len(bases) >= 7:
+        return g
+    home_row = sum(board_row(b) for b in bases) / len(bases)
+
+    def gap(pos):
+        return min(distance(pos, m) for m in mana)
+
+    closest = min(gap(b) for b in bases)
+    options = sorted({
+        (gap(pos), abs(board_row(pos) - home_row), pos, source["id"])
+        for source in ai_build_sources(g, me)
+        for pos in ai_colony_positions(g, me, source)
+        if gap(pos) < closest
+    })
+    name = faction_of(g, me)["base"]
+    for _, _, pos, source_id in options:
+        new = ai_try(g, build, me, source_id, name, pos, False)
+        if new is not None and ai_within(new, me, floors):
+            return new
+    return g
+
+
+_lw_agecal_previous_ai_age_floors = ai_age_floors
+
+
+def ai_age_floors(g, me, P):
+    floors = _lw_agecal_previous_ai_age_floors(g, me, P)
+    reserve = g.get("_ai_age_reserve")
+    if not reserve:
+        return floors
+    return (
+        max(floors[0], min(ai_gold(g, me), reserve[0])),
+        max(floors[1], min(ai_mana(g, me), reserve[1])),
+    )
+
+
+_lw_agecal_previous_ai_army_first = ai_army_first
+
+
+def ai_army_first(g, me, P):
+    if not g.get("_ai_age_reserve"):
+        return _lw_agecal_previous_ai_army_first(g, me, P)
+    # Course à l'âge : l'armée se recrute avec ce qui dépasse la réserve.
+    floors = ai_age_floors(g, me, P)
+    return ai_step_recruit(g, me, P, floors, ai_mana(g, me) > floors[1])
+
+
+_lw_agecal_previous_ai_production = ai_production
+
+
+def ai_production(draft, me, level):
+    if level not in AI_AGE_CALENDAR_LEVELS or claude_current(me):
+        return _lw_agecal_previous_ai_production(draft, me, level)
+    g = draft
+    try:
+        g = ai_age_calendar(g, me, level)
+        reserve = ai_age_reserve(g, me)
+    except AI_ERRORS:
+        reserve = None
+    if reserve and any(reserve):
+        g["_ai_age_reserve"] = reserve
+    try:
+        g = _lw_agecal_previous_ai_production(g, me, level)
+    finally:
+        g.pop("_ai_age_reserve", None)
+    return g
+
+
+# ============================================================
+# IA : TOUT L'OR EST DÉPENSÉ À CHAQUE TOUR
+# Après sa production, l'IA dépense ce qui reste (unités, bâtiments,
+# colonies, améliorations). Seule exception : l'or qui manquera pour
+# payer l'âge II ou III, ou une très grosse unité, au tour suivant
+# (le prix moins la prochaine récolte, jamais plus).
+# ============================================================
+
+AI_BIG_UNIT_COST = 1000
+AI_SPEND_ROUNDS = 8
+
+
+def ai_big_unit_reserve(g, me):
+    """(or, mana) pour une très grosse unité payable au tour suivant, ou None."""
+    gold, mana = ai_gold(g, me), ai_mana(g, me)
+    income_gold, income_mana = ai_expected_income(g, me)
+    best = None
+    for producer in ai_producers(g, me):
+        for name in ai_recruit_options(g, me, producer):
+            data = UNITS[name]
+            if data["cost"] < AI_BIG_UNIT_COST or name in AI_WEAK_UNITS:
+                continue
+            if data["cost"] <= gold and data["mana"] <= mana:
+                continue  # déjà payable : la production s'en charge
+            if data["cost"] > gold + income_gold or data["mana"] > mana + income_mana:
+                continue  # hors de portée même au tour suivant
+            if best is None or data["cost"] > best[0]:
+                best = (data["cost"], data["mana"])
+    if best is None:
+        return None
+    return max(0, best[0] - income_gold), max(0, best[1] - income_mana)
+
+
+def ai_spend_everything(g, me, level):
+    global AI_BUILDS_PER_TURN
+    P = ai_params(level)
+    reserve = (ai_age_reserve(g, me) if level in AI_AGE_CALENDAR_LEVELS else None) or (0, 0)
+    if level in AI_AGE_CALENDAR_LEVELS:
+        big = ai_big_unit_reserve(g, me)
+        if big:
+            reserve = (max(reserve[0], big[0]), max(reserve[1], big[1]))
+    saved = AI_BUILDS_PER_TURN
+    AI_BUILDS_PER_TURN = 99
+    try:
+        for _ in range(AI_SPEND_ROUNDS):
+            floors = (min(ai_gold(g, me), reserve[0]), min(ai_mana(g, me), reserve[1]))
+            if ai_gold(g, me) - floors[0] < 50:
+                break
+            before = (ai_gold(g, me), ai_mana(g, me), len(g["entities"]))
+            want_mana = ai_mana(g, me) > floors[1]
+            g = ai_step_recruit(g, me, P, floors, want_mana)
+            if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
+                # Plus rien à recruter : un bâtiment de plus, sans garder
+                # d'or « pour les unités » (elles sont déjà toutes recrutées).
+                for name in ai_wanted_buildings(g, me, P, goal="limit", want_mana=want_mana):
+                    new = ai_try_build(g, me, name, P, floors)
+                    if new is not None:
+                        g = new
+                        break
+            if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
+                if faction_id(g, me) == DERNIERS_NES:
+                    g = ai_dn_colony(g, me, floors)
+                else:
+                    g = ai_try_colony(g, me, floors)
+            if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
+                g = ai_buy_upgrades(g, me, P, floors, 0)
+            if (ai_gold(g, me), ai_mana(g, me), len(g["entities"])) == before:
+                break
+    except AI_ERRORS:
+        pass
+    finally:
+        AI_BUILDS_PER_TURN = saved
+    return g
+
+
+_lw_spendall_previous_ai_production = ai_production
+
+
+def ai_production(draft, me, level):
+    g = _lw_spendall_previous_ai_production(draft, me, level)
+    if claude_current(me):
+        return g
+    _AI_PLAN_LEVEL[me] = level
+    try:
+        return ai_with_adaptation(g, me, level, lambda: ai_spend_everything(g, me, level))
+    except AI_ERRORS:
+        return g
+    finally:
+        _AI_PLAN_LEVEL.pop(me, None)
+
 if __name__ == "__main__":
     main()

@@ -172,6 +172,46 @@ class TieShotTests(RulesTest):
         self.assertEqual(foe["pf"], 1.0)
 
 
+class AiAgeCalendarTests(unittest.TestCase):
+    def game(self, turn, gold):
+        app.st.session_state.clear()
+        g = app.new_bundle(0, 0, 0, "bases", (app.DERNIERS_NES, app.EXILES))["game"]
+        g.update(phase="build", active=0, turn=turn)
+        g["players"][0]["gold"] = gold
+        return g
+
+    def add_caserne(self, g):
+        base = next(e for e in g["entities"] if e["owner"] == 0 and e["kind"] == "base")
+        spot = next(p for p in app.neighbors(tuple(base["pos"])) if app.at(g, p) is None and app.terrain(g, p) == "plain")
+        app.add_entity(g, 0, "Caserne", "building", spot, 3.0)["wait"] = 0
+
+    def test_age_ii_paid_at_turn_four_even_with_a_small_army(self):
+        g = self.game(4, 650)
+        self.add_caserne(g)
+        self.assertTrue(app.ai_army_behind(g, 0))
+        g = app.ai_age_calendar(g, 0, "sanguinaire")
+        self.assertEqual(g["players"][0]["age"], 2)
+
+    def test_gold_is_kept_for_the_age_the_turn_before(self):
+        g = self.game(3, 300)
+        self.add_caserne(g)
+        reserve = app.ai_age_reserve(g, 0)
+        self.assertIsNotNone(reserve)
+        income = app.ai_expected_income(g, 0)[0]
+        self.assertEqual(reserve[0], max(0, 600 - income))
+
+    def test_leftover_gold_is_spent(self):
+        app.st.session_state.clear()
+        g = app.new_bundle(0, 0, 0, "bases", (app.EXILES, app.VAGABONDS))["game"]
+        g.update(phase="build", active=0, turn=1)
+        g["players"][0]["gold"] = 3000
+        g = app.ai_spend_everything(g, 0, "sanguinaire")
+        self.assertLessEqual(g["players"][0]["gold"], 800)
+
+    def test_beginner_keeps_its_slow_pace(self):
+        self.assertNotIn("debutant", app.AI_AGE_CALENDAR_LEVELS)
+
+
 class PfColourTests(RulesTest):
     def test_each_side_gets_its_own_colour(self):
         g = self.start((app.DEFERLANTS, app.EXILES))
