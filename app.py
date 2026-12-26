@@ -24779,5 +24779,50 @@ def ai_plan_unit_weight(g, me, plan, name):
             weight *= 1.6
     return weight
 
+
+# ============================================================
+# MANŒUVRES : LES LANCEURS DE SORTS SE SÉLECTIONNENT SEULS
+# Cliquer une unité l'ajoute à la sélection (attaque groupée). Un Mage des
+# montagnes (ou Aramil, Sorcier, Décimant, Dirigeable, Golem de pierre) ne
+# participe jamais à une attaque groupée : le cliquer le sélectionne seul,
+# et cliquer une autre unité alors qu'il est sélectionné le remplace.
+# Sinon le panneau des sorts n'apparaissait pas et le sort était impossible.
+# ============================================================
+
+SOLO_SELECTION_UNITS = set(SPELL_CASTERS) | {STONE_GOLEM}
+
+_lw_solo_previous_board_event = board_event
+
+
+def board_event(event, g, view):
+    if (
+        isinstance(event, dict)
+        and event.get("type") == "cell_click"
+        and g.get("phase") == "move"
+        and isinstance(event.get("event_id"), str)
+        and event["event_id"] != st.session_state.get("ui_last_event")
+    ):
+        try:
+            clicked = at(view, require_position(event.get("pos")))
+        except ValueError:
+            clicked = None
+        if (
+            clicked is not None
+            and clicked.get("owner") == g["active"]
+            and clicked.get("kind") == "unit"
+            and can_move(g, clicked)
+        ):
+            ids = list(st.session_state.get("ui_attacker_ids") or [])
+            others = [eid for eid in ids if eid != clicked["id"]]
+            solo_selected = any(
+                e["id"] in others and e["name"] in SOLO_SELECTION_UNITS for e in g["entities"]
+            )
+            if others and (clicked["name"] in SOLO_SELECTION_UNITS or solo_selected):
+                # Le gestionnaire habituel ajoutera l'unité cliquée : elle
+                # sera seule sélectionnée.
+                st.session_state.ui_attacker_ids = []
+    return _lw_solo_previous_board_event(event, g, view)
+
+
 if __name__ == "__main__":
     main()

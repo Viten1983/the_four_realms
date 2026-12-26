@@ -349,3 +349,27 @@ class HeroProductionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MageSelectionTests(RulesTest):
+    def click(self, g, piece, event_id):
+        app.st.session_state.ui_queued_board_event = None
+        try:
+            app.board_event({"type": "cell_click", "event_id": event_id, "pos": list(piece["pos"])}, g, g)
+        except Exception as error:  # st.rerun() hors d'une vraie session
+            if "Rerun" not in type(error).__name__:
+                raise
+
+    def test_clicking_the_mage_selects_it_alone(self):
+        g = self.start((app.EXILES, app.DEFERLANTS))
+        app.init_ui()
+        mage = app.add_unit(g, 0, app.MOUNTAIN_MAGE, CENTRE)
+        goblin = app.add_unit(g, 0, "Gobelin", app.pos_from_coord("C3"))
+        tiger = app.add_unit(g, 0, "Tigre des forêts", app.pos_from_coord("E3"))
+        self.click(g, goblin, "a")
+        self.click(g, tiger, "b")
+        self.assertEqual(app.st.session_state.ui_attacker_ids, [goblin["id"], tiger["id"]])
+        self.click(g, mage, "c")
+        self.assertEqual(app.st.session_state.ui_attacker_ids, [mage["id"]])
+        self.click(g, goblin, "d")
+        self.assertEqual(app.st.session_state.ui_attacker_ids, [goblin["id"]])
