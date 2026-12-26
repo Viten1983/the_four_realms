@@ -2448,8 +2448,17 @@ function showPiece(id) {
   const obj = pieceObjs.get(id);
   if (obj) obj.visible = true;
 }
-function ghostToken(name, faction, pos) {
-  const node = makeToken({ id: "ghost", name: name || "", faction, owner: faction, kind: "unit", pf: null }, false);
+// Siège (0 = joueur du haut, 1 = joueur du bas) d'une pièce animée : il
+// fixe son orientation (sud-est / nord-ouest), comme à l'arrêt.
+function seatOf(id, faction) {
+  const ents = args.entities || [];
+  const own = id != null ? ents.find(p => p.id === id) : null;
+  if (own && (own.owner === 0 || own.owner === 1)) return own.owner;
+  const same = ents.find(p => p.faction === faction && (p.owner === 0 || p.owner === 1));
+  return same ? same.owner : 0;
+}
+function ghostToken(name, faction, pos, id) {
+  const node = makeToken({ id: "ghost", name: name || "", faction, owner: seatOf(id, faction), kind: "unit", pf: null }, false);
   node.position.copy(world(pos));
   fxLayer.add(node);
   return node;
@@ -2462,7 +2471,7 @@ function fadeNode(node, ms, done) {
 }
 function takeGhost(actor, start) {
   let node = actorGhosts.get(actor.id);
-  if (!node) { node = ghostToken(actor.name || "", actor.faction, start); actorGhosts.set(actor.id, node); }
+  if (!node) { node = ghostToken(actor.name || "", actor.faction, start, actor.id); actorGhosts.set(actor.id, node); }
   return node;
 }
 function releaseGhost(actorId, node) {
@@ -2846,7 +2855,7 @@ function queueFx() {
     eventActorIds(ev).forEach(hidePiece);
     actorStarts(ev).forEach(({ actor, pos }) => takeGhost(actor, pos));
     const ghosts = (ev.hits || []).filter(h => h.destroyed && !h.attacker && !actorGhosts.has(h.id) && h.kind !== "building" && h.kind !== "base").map(h => {
-      const node = ghostToken(h.name, h.faction, h.pos);
+      const node = ghostToken(h.name, h.faction, h.pos, h.id);
       node.userData.pos = h.pos;
       return node;
     });
@@ -2866,7 +2875,7 @@ function animateLastMove() {
   const piece = (args.entities || []).find(p => p.id === move.unit_id);
   if (!piece || route.length < 2) return;
   hidePiece(piece.id);
-  const ghost = ghostToken(piece.name, piece.faction, route[0]);
+  const ghost = ghostToken(piece.name, piece.faction, route[0], piece.id);
   walkNode(ghost, route, () => { removeNode(ghost); showPiece(piece.id); });
 }
 
