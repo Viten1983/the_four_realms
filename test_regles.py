@@ -212,6 +212,43 @@ class AiAgeCalendarTests(unittest.TestCase):
         self.assertNotIn("debutant", app.AI_AGE_CALENDAR_LEVELS)
 
 
+class AiLessonTests(unittest.TestCase):
+    """Leçons de la partie Exilés (joueur) contre Vagabonds (IA)."""
+
+    def game(self, factions, turn):
+        app.st.session_state.clear()
+        g = app.new_bundle(0, 0, 0, "bases", factions)["game"]
+        g.update(phase="build", active=0, turn=turn)
+        return g
+
+    def test_age_can_wait_only_when_outmatched_and_not_too_late(self):
+        g = self.game((app.EXILES, app.DERNIERS_NES), 4)
+        self.assertFalse(app.ai_age_can_wait(g, 0))
+        base = next(e for e in g["entities"] if e["owner"] == 0 and e["kind"] == "base")
+        spots = [p for p in app.neighbors(tuple(base["pos"])) if app.at(g, p) is None and app.terrain(g, p) == "plain"]
+        for spot in spots[:4]:
+            app.add_entity(g, 1, "Tigre", "unit", spot, 3.0)
+        self.assertGreaterEqual(app.ai_army_value(g, 1, 0), app.AI_BEHIND_MIN_ENEMY)
+        self.assertTrue(app.ai_age_can_wait(g, 0))
+        g["turn"] = app.AI_AGE_DEADLINES[2] + app.AI_AGE_SLIP[2]
+        self.assertFalse(app.ai_age_can_wait(g, 0))
+
+    def test_mana_is_not_worth_a_gold_x3_cell_once_age_iii_is_paid(self):
+        g = self.game((app.VAGABONDS, app.EXILES), 8)
+        g["players"][0]["age"] = 3
+        g["players"][0]["gold"] = 500
+        self.assertLessEqual(app.ai_mana_rate(g, 0, True), app.AI_MANA_RATE_CAP)
+
+    def test_hero_without_marker_lays_a_new_one(self):
+        g = self.game((app.VAGABONDS, app.EXILES), 3)
+        for h in g["entities"]:
+            if h["owner"] == 0 and app.is_hero(h):
+                h["marker"] = None
+        g = app.ai_remark_heroes(g, 0)
+        marked = [e for e in g["entities"] if e["owner"] == 0 and app.is_hero(e) and e.get("marker")]
+        self.assertTrue(marked)
+
+
 class AiStrategyTests(unittest.TestCase):
     def test_player_types(self):
         self.assertEqual(app.ai_player_type({}), "inconnu")

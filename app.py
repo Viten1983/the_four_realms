@@ -14678,6 +14678,9 @@ AI_REPLY_LIMIT = 8
 AI_ATTACK_LIMIT = 30  # attaques simulées au plus par activation (les plus prometteuses)
 AI_ANTICIPATE_WEIGHT = 0.8
 AI_GUARD_VALUE = 70.0
+# Bases au plus pour l'IA (un bon joueur en tient 9 en fin de partie).
+AI_MAX_BASES = 10
+
 AI_ERRORS = (ValueError, KeyError, TypeError, IndexError, AttributeError, ZeroDivisionError)
 
 # Unités dont l'IA n'exploite pas les pouvoirs : produites en dernier recours.
@@ -15680,7 +15683,7 @@ def ai_try_colony(g, me, floors, mana_only=False):
     if is_vagabond(g, me):
         return g
     bases = [e for e in g["entities"] if e["owner"] == me and e["kind"] == "base"]
-    if len(bases) >= 7:
+    if len(bases) >= AI_MAX_BASES:
         return g
     name = faction_of(g, me)["base"]
     options = [
@@ -15700,7 +15703,7 @@ def ai_try_colony(g, me, floors, mana_only=False):
 def ai_dn_colony(g, me, floors):
     """Derniers nés : un ouvrier bâtisseur fonde une colonie sur une case riche."""
     bases = [tuple(e["pos"]) for e in g["entities"] if e["owner"] == me and e["kind"] == "base"]
-    if len(bases) >= 7:
+    if len(bases) >= AI_MAX_BASES:
         return g
     enemy = [tuple(e["pos"]) for e in ai_enemy_pieces(g, me) if e["kind"] == "base"]
     sites = sorted(
@@ -24836,6 +24839,184 @@ def move_mark(g, piece):
         or (piece.get("movement_spent_turn") == g["turn"] and piece.get("movement_spent", 0) > 0)
     )
     return "moved" if moved else "ready"
+
+
+# ============================================================
+# IA : LEÇONS D'UNE PARTIE EXILÉS (joueur) CONTRE VAGABONDS (IA)
+# 1. Armée derrière : l'IA recrute d'abord ; l'âge peut attendre
+#    1 tour (âge II) ou 2 tours (âge III) après l'échéance (sinon 2 tours
+#    sans une unité).
+# 2. Vagabonds : le mana ne vaut plus 300 or dès que l'âge III est payable
+#    (un héros quittait une case d'or ×3 — 450 or — pour 2 mana).
+# 3. Vagabonds : un héros sans marqueur en repose un, même sous la menace
+#    (sinon il ne récolte plus jusqu'à la fin de la partie).
+# 4. Comme le joueur : une nouvelle base presque à chaque tour dès le
+#    tour 5, et les bases perdues sont refondées (jusqu'à 10 bases).
+# ============================================================
+
+AI_BEHIND_RATIO = 0.9       # armée < 90 % de celle de l'adversaire : en retard
+AI_BEHIND_MIN_ENEMY = 400   # en dessous, l'adversaire n'a pas vraiment d'armée
+AI_AGE_SLIP = {2: 1, 3: 2}  # tours de retard tolérés sur l'âge si l'armée manque
+AI_MANA_RATE_CAP = 150.0    # valeur d'un mana (or) une fois l'âge III payable
+AI_GROWTH_TURN = 5          # expansion continue à partir de ce tour
+AI_GROWTH_SPARE = 200       # or gardé pour les unités après une nouvelle base
+
+
+def ai_army_outmatched(g, me):
+    """Armée nettement plus faible que celle (visible) de l'adversaire."""
+    if g["turn"] < 3:
+        return False
+    theirs = ai_army_value(g, 1 - me, me)
+    return theirs >= AI_BEHIND_MIN_ENEMY and ai_army_value(g, me, me) < AI_BEHIND_RATIO * theirs
+
+
+def ai_age_can_wait(g, me):
+    """L'âge suivant peut attendre : armée en retard, échéance pas trop dépassée."""
+    age = g["players"][me]["age"]
+    if age >= 3 or not ai_army_outmatched(g, me):
+        return False
+    return g["turn"] < AI_AGE_DEADLINES[age + 1] + AI_AGE_SLIP[age + 1]
+
+
+_lw_lesson_previous_ai_age_reserve = ai_age_reserve
+
+
+def ai_age_reserve(g, me):
+    if ai_age_can_wait(g, me):
+        return None  # l'or va d'abord à l'armée
+    return _lw_lesson_previous_ai_age_reserve(g, me)
+
+
+def ai_catch_up(g, me, level):
+    """Armée en retard : chaque producteur recrute tant que l'écart demeure."""
+    P = ai_params(level)
+    for _ in range(4):
+        if not ai_army_outmatched(g, me):
+            break
+        new = ai_step_recruit(g, me, P, (0, 0), ai_mana(g, me) > 0)
+        if new is g or (ai_gold(new, me), len(new["entities"])) == (ai_gold(g, me), len(g["entities"])):
+            break
+        g = new
+    return g
+
+
+_lw_lesson_previous_ai_age_calendar = ai_age_calendar
+
+
+def ai_age_calendar(g, me, level):
+    if ai_age_can_wait(g, me):
+        # Les unités d'abord ; l'âge se paie ensuite avec ce qui reste.
+        try:
+            g = ai_catch_up(g, me, level)
+        except AI_ERRORS:
+            pass
+    return _lw_lesson_previous_ai_age_calendar(g, me, level)
+
+
+_lw_lesson_previous_ai_mana_rate = ai_mana_rate
+
+
+def ai_mana_rate(g, me, need_mana):
+    rate = _lw_lesson_previous_ai_mana_rate(g, me, need_mana)
+    short = g["players"][me]["age"] < 3 and ai_mana(g, me) < AGE_COSTS[3]["mana"]
+    if short or ai_gold(g, me) >= 2000:
+        return rate
+    return min(rate, AI_MANA_RATE_CAP)
+
+
+def ai_remark_heroes(g, me):
+    """Héros sans marqueur (détruit ou jamais posé) : il traverse une case
+    d'or ou de mana libre, de préférence sans risquer d'être détruit, sinon
+    la moins exposée (jamais plus exposée que sa case actuelle)."""
+    if not is_vagabond(g, me):
+        return g
+    need_mana = g["players"][me]["age"] < 3 or ai_mana(g, me) < 6
+    heroes = [e for e in g["entities"] if e["owner"] == me and is_hero(e)]
+    for hero in sorted(heroes, key=lambda h: h["id"]):
+        current = entity(g, hero["id"])
+        if current.get("marker"):
+            continue
+        try:
+            options = [tuple(p) for p in hero_destinations(g, current)]
+            _, routes = hero_paths(g, current)
+        except AI_ERRORS:
+            continue
+        here = tuple(current["pos"])
+        candidates = []
+        for p in options:
+            crossed = [
+                q for q in routes.get(p, [])[1:]
+                if key(q) in g["resources"] and marker_free(g, current, q)
+            ]
+            if crossed:
+                value = ai_marker_value(g, me, current, crossed[-1], need_mana)
+                candidates.append((p, value, ai_hero_danger(g, me, p)))
+        if not candidates:
+            continue
+        pf = float(current["pf"])
+        safe = [c for c in candidates if c[2] < pf]
+        if safe:
+            target = max(safe, key=lambda c: (c[1], -c[2], c[0]))[0]
+        else:
+            danger_here = ai_hero_danger(g, me, here)
+            pool = [c for c in candidates if c[2] <= danger_here]
+            if not pool:
+                continue
+            target = min(pool, key=lambda c: (c[2], -c[1], c[0]))[0]
+        new = ai_try(g, move_hero, me, current["id"], target)
+        if new is not None:
+            g = new
+    return g
+
+
+_lw_lesson_previous_ai_move_heroes = ai_move_heroes
+
+
+def ai_move_heroes(g, me, careful=False):
+    if careful:
+        g = ai_remark_heroes(g, me)
+    return _lw_lesson_previous_ai_move_heroes(g, me, careful)
+
+
+_lw_lesson_previous_ai_expansion = ai_expansion
+
+
+def ai_expansion(g, me):
+    g = _lw_lesson_previous_ai_expansion(g, me)
+    if (
+        ai_plan(g, me) is None or is_vagabond(g, me)
+        or g["turn"] < AI_GROWTH_TURN or ai_army_outmatched(g, me)
+        or ai_threat_value(g, me) > ai_army_value(g, me, me) + 200
+    ):
+        return g
+    # Une base de plus (ou une base perdue refondée) si l'or le permet sans
+    # priver l'armée ni l'âge.
+    reserve = g.get("_ai_age_reserve") or (0, 0)
+    try:
+        cost = int(base_cost_for_age(g, me))
+    except AI_ERRORS:
+        return g
+    if ai_gold(g, me) < reserve[0] + cost + AI_GROWTH_SPARE:
+        return g
+    floors = (min(ai_gold(g, me), reserve[0] + AI_GROWTH_SPARE), min(ai_mana(g, me), reserve[1]))
+    if faction_id(g, me) == DERNIERS_NES:
+        return ai_dn_colony(g, me, floors)
+    return ai_try_colony(g, me, floors)
+
+
+_lw_lesson_previous_ai_production = ai_production
+
+
+def ai_production(draft, me, level):
+    # Un héros qui a produit reste à côté de ses unités : le marqueur perdu
+    # se repose donc AVANT la production (une récolte vaut plus qu'un tour
+    # de production).
+    if level in AI_AGE_CALENDAR_LEVELS and not claude_current(me):
+        try:
+            draft = ai_remark_heroes(draft, me)
+        except AI_ERRORS:
+            pass
+    return _lw_lesson_previous_ai_production(draft, me, level)
 
 
 if __name__ == "__main__":
