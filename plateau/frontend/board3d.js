@@ -729,6 +729,7 @@ function buildSharedGeometries() {
     ringInner: hexRingGeo(TILE_R - 0.16, 0.06),
     ringHover: hexRingGeo(TILE_R - 0.01, 0.06),
     pedestal: shareGeo(new THREE.CylinderGeometry(0.5, 0.56, 0.1, 48)),
+    squarePedestal: shareGeo(new THREE.BoxGeometry(0.9, 0.1, 0.9)),
     rim: shareGeo(new THREE.CylinderGeometry(0.66, 0.66, 0.06, 56).rotateX(Math.PI / 2)),
     disc: shareGeo(new THREE.CircleGeometry(0.635, 56)),
     selRing: shareGeo(new THREE.TorusGeometry(0.62, 0.045, 8, 56).rotateX(Math.PI / 2)),
@@ -1961,9 +1962,13 @@ function makeToken(p, selected) {
     const isBase = p.kind === "base" || p.hero;
     // Socle toujours à la couleur de la faction (même si le bâtiment a déjà
     // servi ce tour), assez large pour dépasser autour du bâtiment.
-    const plate = new THREE.Mesh(G.pedestal, new THREE.MeshStandardMaterial({ color: colors.fill, roughness: 0.45, metalness: 0.25 }));
+    // Socle carré pour les bâtiments et bases des factions, rond pour les
+    // Vagabonds (et leurs héros).
+    const square = !p.hero && p.faction !== VAGABONDS;
+    const plate = new THREE.Mesh(square ? G.squarePedestal : G.pedestal, new THREE.MeshStandardMaterial({ color: colors.fill, roughness: 0.45, metalness: 0.25 }));
     plate.position.y = 0.02;
     plate.scale.set(1.45, 0.4, 1.45);
+    if (square) plate.rotation.y = buildingFacing(p, null);
     group.userData.bigBase = true;
     plate.castShadow = true; plate.receiveShadow = true;
     group.add(plate);
