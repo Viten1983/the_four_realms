@@ -59,7 +59,7 @@ def choose_action(observation):
         "portée 4 et un sort tous les deux tours. "
         "Un Mage avec l'amélioration Aramil le sorcier élu peut muter en Aramil. "
         "Aramil peut aussi incendier jusqu'à 2 bâtiments ennemis à portée avec aramils_burn "
-        "ou invoquer pour un tour un Titan sur une case voisine avec summon_titan ; "
+        "ou invoquer un Titan (permanent) sur une case voisine avec summon_titan ; "
         "ces pouvoirs partagent le même délai que les sorts du Mage. "
         "Après une attaque du Nain, dwarf_rally contient les unités alliées autorisées "
         "à attaquer aussitôt ; utilise end_dwarf_rally pour terminer cet assaut. "

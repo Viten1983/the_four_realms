@@ -373,3 +373,17 @@ class MageSelectionTests(RulesTest):
         self.assertEqual(app.st.session_state.ui_attacker_ids, [mage["id"]])
         self.click(g, goblin, "d")
         self.assertEqual(app.st.session_state.ui_attacker_ids, [goblin["id"]])
+
+
+class TitanTests(RulesTest):
+    def test_titan_stays_on_the_board_after_the_round(self):
+        g = self.start((app.EXILES, app.DEFERLANTS))
+        aramil = app.add_unit(g, 0, app.ARAMIL, CENTRE)
+        cell_pos = app.titan_cells(g, aramil)[0]
+        self.play(app.aramil_summon_titan, aramil["id"], cell_pos)
+        titan = next(e for e in g["entities"] if e["name"] == app.TITAN)
+        app.end_round(g)
+        self.assertIn(titan, g["entities"])
+        g.update(phase="move", active=0, passed=[], moving_unit_id=None)
+        titan["acted"] = False
+        self.assertTrue(app.can_move(g, titan))

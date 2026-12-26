@@ -11694,7 +11694,7 @@ def render_move_controls(g):
 # Amélioration au Marché : un Mage des montagnes peut devenir Aramil.
 # Aramil garde les sorts du Mage et gagne 2 pouvoirs :
 # - Incendie : détruit jusqu'à 2 bâtiments ennemis à sa portée ;
-# - Appel du Titan Aragnak : une unité de 12 PF pendant 1 tour.
+# - Appel du Titan Aragnak : une unité de 12 PF qui reste ensuite sur le plateau.
 # ============================================================
 
 TITAN = "Titan Aragnak"
@@ -11727,7 +11727,7 @@ AGE_REFERENCE["Exilés"][2].append(
     (ARAMIL_UPGRADE, "Amélioration · Marché · 350 or + 2 mana · transforme un Mage en Aramil")
 )
 AGE_REFERENCE["Exilés"][2].append(
-    (TITAN, "Appelé par Aramil pour 1 tour · 12 PF · 3 MVT · corps à corps · montagne = 1 MVT")
+    (TITAN, "Appelé par Aramil · reste en jeu comme une unité · 12 PF · 3 MVT · corps à corps · montagne = 1 MVT")
 )
 
 
@@ -11800,25 +11800,14 @@ def aramil_summon_titan(g, aramil_id, pos):
 
     end_aramil_power(g, aramil)
     titan = add_unit(g, aramil["owner"], TITAN, pos)
-    # Le Titan agit dès ce tour, puis disparaît à la fin du tour.
+    # Le Titan agit dès ce tour, puis reste en jeu comme une unité.
     titan["summoned_turn"] = g["turn"]
-    log(g, f"Aramil appelle le Titan Aragnak en {coord(pos)} pour 1 tour.")
+    log(g, f"Aramil appelle le Titan Aragnak en {coord(pos)}.")
     g["_ui_message"] = (
-        f"🗿 Titan Aragnak appelé en {coord(pos)} : il peut agir ce tour, "
-        "puis disparaîtra à la fin du tour."
+        f"🗿 Titan Aragnak appelé en {coord(pos)} : il peut agir dès ce tour "
+        "et reste sur le plateau comme une unité."
     )
     next_activation(g)
-
-
-_lw_aramil_previous_end_round = end_round
-
-
-def end_round(g):
-    # Le Titan Aragnak ne reste qu'un tour.
-    for titan in [e for e in g["entities"] if e["name"] == TITAN and e.get("summoned_turn") is not None]:
-        g["entities"].remove(titan)
-        log(g, "Le Titan Aragnak retourne à la terre.")
-    _lw_aramil_previous_end_round(g)
 
 
 _lw_aramil_previous_paths = paths
@@ -11869,7 +11858,7 @@ def render_mage_controls(g, mage):
         st.caption("Le Titan Aragnak est déjà sur le plateau.")
     elif cells:
         cell = st.selectbox("Case du Titan Aragnak", cells, format_func=coord, key=f"{prefix}_titan_cell")
-        if st.button("🗿 Appeler le Titan Aragnak (1 tour)", key=f"{prefix}_titan_go"):
+        if st.button("🗿 Appeler le Titan Aragnak", key=f"{prefix}_titan_go"):
             perform(game_action, aramil_summon_titan, mage["id"], cell)
     else:
         st.caption("Titan : aucune case libre à côté d'Aramil.")
@@ -18612,9 +18601,9 @@ UNIT_BONUS = {
                            "💥 Sort de dégâts : −2 PF à 2 unités ennemies."],
     "Aramil": ["Garde les 2 sorts du Mage.",
                "🔥 Incendie 2 bâtiments ennemis à portée.",
-               "🌀 Appelle le Titan Aragnak pour 1 tour."],
+               "🌀 Appelle le Titan Aragnak, qui reste en jeu."],
     "Dragon": ["Unité volante, tir à distance (souffle de feu)."],
-    "Titan Aragnak": ["Appelé par Aramil pour 1 tour.", "Traverse les montagnes (1 MVT)."],
+    "Titan Aragnak": ["Appelé par Aramil, il reste ensuite en jeu comme une unité.", "Traverse les montagnes (1 MVT)."],
     "Mammouth dompté": ["Frappe 3 cases : 10 PF sur la cible, 5 PF sur 2 voisines.",
                         "Développement musculaire : +3 PF."],
     "Nain des montagnes": ["Leader : quand il attaque, les 2 alliés à ses côtés attaquent avec lui."],
