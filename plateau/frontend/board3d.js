@@ -2087,6 +2087,19 @@ function makeToken(p, selected) {
     label.position.y = h + 0.12;
     group.add(label);
   }
+  // Manœuvres : pastille rouge (l'unité a déjà bougé ou agi ce tour) ou
+  // verte (elle n'a pas encore bougé), posée au bord du socle.
+  if (p.move_mark === "moved" || p.move_mark === "ready") {
+    const color = p.move_mark === "moved" ? "#ef4444" : "#22c55e";
+    const mark = new THREE.Group();
+    const gem = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 14), new THREE.MeshBasicMaterial({ color }));
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 8, 28).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: "#111827" }));
+    mark.add(gem, rim);
+    const edge = group.userData.smallBase ? 0.3 : 0.36;
+    mark.position.set(edge, 0.34, -edge);
+    group.add(mark);
+  }
   if (selected) {
     const sel = new THREE.Mesh(G.selRing, new THREE.MeshBasicMaterial({ color: "#facc15" }));
     sel.position.y = 0.03;

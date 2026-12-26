@@ -4521,6 +4521,7 @@ def render_board(g, view, readonly=False):
         piece_data["blocked"] = production_blocked_until(view, piece) is not None
         piece_data["stack"] = len(pieces_at(view, piece["pos"]))
         piece_data["faction"] = faction_id(view, piece["owner"])
+        piece_data["move_mark"] = move_mark(view, piece)
         entities.append(piece_data)
 
     event = BOARD_COMPONENT(
@@ -24811,6 +24812,30 @@ def board_event(event, g, view):
                 # sera seule sélectionnée.
                 st.session_state.ui_attacker_ids = []
     return _lw_solo_previous_board_event(event, g, view)
+
+
+# ============================================================
+# MANŒUVRES : MARQUEUR ROUGE / VERT SUR LES UNITÉS (plateau 3D)
+# Pendant la phase de manœuvres, chaque unité porte une pastille :
+# rouge si elle a déjà bougé ou agi ce tour, verte sinon.
+# ============================================================
+
+def move_mark(g, piece):
+    """« moved », « ready » ou None (pas de pastille)."""
+    if (
+        g.get("phase") != "move"
+        or piece.get("kind") != "unit"
+        or piece.get("owner") not in (0, 1)
+        or piece.get("name") == WORKER
+        or is_hero(piece)
+    ):
+        return None
+    moved = (
+        piece.get("acted")
+        or piece.get("used")
+        or (piece.get("movement_spent_turn") == g["turn"] and piece.get("movement_spent", 0) > 0)
+    )
+    return "moved" if moved else "ready"
 
 
 if __name__ == "__main__":
