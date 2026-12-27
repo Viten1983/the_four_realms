@@ -2345,6 +2345,7 @@ function pickCell(event) {
   const ndc = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   const hits = raycaster.intersectObjects([...pieceLayer.children, ...tiles], true);
+  let pieceCell = null;
   for (const hit of hits) {
     if (hit.object.userData.tiles) {
       // Cases fusionnées : la case vient du point touché (arrondi hexagonal),
@@ -2352,14 +2353,27 @@ function pickCell(event) {
       const p = hit.point.clone();
       if (hit.face) p.addScaledVector(hit.face.normal, -0.02);
       const cell = cellAt(p.x, p.z);
-      if (cell) return cell;
-      continue;
+      if (!cell) continue;
+      // Une pièce haute (bâtiment, étiquette) masque une case libre surlignée
+      // juste derrière elle : la case l'emporte, sauf si la pièce est une cible.
+      if (pieceCell && !(freeHighlighted(cell) && !isTargetCell(pieceCell))) return pieceCell;
+      return cell;
     }
+    if (pieceCell) continue;
     let node = hit.object;
     while (node && !node.userData.cell) node = node.parent;
-    if (node && node.visible !== false) return node.userData.cell;
+    if (node && node.visible !== false) pieceCell = node.userData.cell;
   }
-  return null;
+  return pieceCell;
+}
+function freeHighlighted(cell) {
+  const k = keyOf(cell[0], cell[1]);
+  const listed = Object.prototype.hasOwnProperty.call(args.destinations || {}, k) || (args.placements || []).includes(k);
+  if (!listed) return false;
+  return !(args.entities || []).some(p => p.pos[0] === cell[0] && p.pos[1] === cell[1] && !hiddenPieces.has(p.id));
+}
+function isTargetCell(cell) {
+  return Object.prototype.hasOwnProperty.call(args.targets || {}, keyOf(cell[0], cell[1]));
 }
 function cellAt(x, z) {
   const fq = (2 / 3) * x, fr = -x / 3 + (SQRT3 / 3) * z, fs = -fq - fr;
